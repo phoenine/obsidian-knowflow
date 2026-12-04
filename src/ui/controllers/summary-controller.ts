@@ -81,13 +81,13 @@ export class SummaryController {
           handlers.onDelta(preview, reasoning);
         }
       );
-      await this.plugin.summaryNotes.applySummary(
+      const saved = await this.plugin.summaryNotes.applySummary(
         file,
-        { summary: summary.summary, reason: summary.reason },
+        { summary: summary.summary, reason: summary.reason, ...(summary.guide ? { guide: summary.guide } : {}) },
         undefined,
         path
       );
-      this.cacheText(file, { summary: summary.summary, reason: summary.reason });
+      this.cacheText(file, saved);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.errors.set(path, message);

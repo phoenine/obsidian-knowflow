@@ -3,6 +3,7 @@ import type KnowFlowPlugin from "../main";
 import { ARTICLE_CATEGORIES } from "../services/clipping/clipping-pipeline";
 import { createDailyTaskPlan, type DailyTaskCandidate } from "../services/learning/daily-tasks";
 import { summarizeWeeklyReviewActivity } from "../services/learning/review-activity";
+import { summaryHeadingKey } from "../services/learning/summary-guide";
 import { insertBelowCursor } from "../services/chat/editor-bridge";
 import { localDateKey } from "../services/core/local-date";
 import { KNOWFLOW_VIEW_TYPE, type ArticleStats, type ChatMessage, type ChatThread, type DailyReviewSession, type DailyTask, type DailyTaskPlan, type KnowledgePoint, type NoteSummary, type PipelineUiState, type QuizSession, type RelatedNote, type ViewContext } from "../types";
@@ -256,6 +257,7 @@ export class KnowFlowSidebarView extends ItemView {
         ? this.recommendedActionLabel(this.recommendedActionFromReadingValue(readingValue))
         : "--",
       renderMarkdownSummary: (parent, markdown) => void this.renderMarkdownSummary(parent, markdown, file.path),
+      onOpenSummaryHeading: (heading) => void this.openSummaryHeading(file, heading),
       onRefreshSummary: () => this.ensureSummary(file, true),
       onGenerateSummary: () => this.ensureSummary(file, true),
       onRunPipeline: async () => {
@@ -513,6 +515,7 @@ export class KnowFlowSidebarView extends ItemView {
       quizPending: this.quizController.isQuizPending(file.path) || this.quizOpenPath === file.path,
       hasAttempt: (quiz?.answered ?? 0) > 0,
       renderMarkdownSummary: (parent, markdown) => void this.renderMarkdownSummary(parent, markdown, file.path),
+      onOpenSummaryHeading: (heading) => void this.openSummaryHeading(file, heading),
       onRefreshSummary: () => this.ensureSummary(file, true),
       onGenerateSummary: () => this.ensureSummary(file, true),
       onShowKnowledgePoints: () => this.openKnowledgePoints(file),
@@ -571,6 +574,16 @@ export class KnowFlowSidebarView extends ItemView {
     this.knowledgePointView = { filePath: file.path, selectedPointId: null };
     void this.quizController.refreshKnowledgePointData(file.path);
     this.render();
+  }
+
+  private async openSummaryHeading(file: TFile, heading: string): Promise<void> {
+    const key = summaryHeadingKey(heading);
+    const headings = this.app.metadataCache.getFileCache(file)?.headings ?? [];
+    const matches = headings.filter((item) => summaryHeadingKey(item.heading) === key);
+    if (matches.length !== 1) return;
+    const leaf = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit)
+      ?? this.app.workspace.getLeaf(false);
+    await leaf.openFile(file, { active: true, eState: { subpath: `#${matches[0].heading}` } });
   }
 
   private resolveEvidenceHeading(file: TFile, section: string): string {
@@ -1311,7 +1324,8 @@ export class KnowFlowSidebarView extends ItemView {
       filePath: file.path,
       title: file.basename,
       summary: text?.summary ?? t("readingSummary"),
-      reason: text?.reason ?? ""
+      reason: text?.reason ?? "",
+      guide: text?.guide
     };
   }
 

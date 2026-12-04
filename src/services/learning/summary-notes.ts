@@ -1,5 +1,7 @@
 import { splitFrontmatter } from "../clipping/frontmatter-rules";
 import { protectedLineIndices, protectedRanges } from "../clipping/protected-markdown";
+import type { SummaryGuideEntry } from "../../types";
+import { formatSummaryGuide, splitSummaryGuide, validateSummaryGuide } from "./summary-guide";
 
 // A managed AI summary is identified by its summary type and exact
 // "AI 摘要" title outside protected Markdown blocks.
@@ -9,11 +11,15 @@ const CALLOUT_TITLE_PATTERN = /^> \[!summary\][+-]? AI 摘要\s*$/;
 export interface SummaryText {
   summary: string;
   reason: string;
+  guide?: SummaryGuideEntry[];
 }
 
 /** Renders the collapsed-by-default callout block. */
 export function buildSummaryCallout(text: SummaryText): string {
-  const body = quoteAsCallout(alignSummaryOutline(text.summary.trim()) || "AI 未返回有效摘要。");
+  const body = quoteAsCallout([
+    alignSummaryOutline(text.summary.trim()) || "AI 未返回有效摘要。",
+    formatSummaryGuide(text.guide ?? [])
+  ].filter(Boolean).join("\n\n"));
   const reasonBlock = text.reason.trim() ? [">", `> **推荐理由**：${text.reason.trim()}`] : [];
   return [CALLOUT_TITLE, ...body, ...reasonBlock].join("\n");
 }
@@ -24,7 +30,9 @@ export function buildSummaryCallout(text: SummaryText): string {
  */
 export function upsertSummaryCallout(content: string, text: SummaryText): string {
   const normalized = content.replace(/\r\n/g, "\n");
-  const callout = buildSummaryCallout(text);
+  const callout = buildSummaryCallout(text.guide?.length
+    ? { ...text, guide: validateSummaryGuide(normalized, text.guide) }
+    : text);
   const lines = normalized.split("\n");
   const range = findCalloutLineRange(lines);
   if (range) {
@@ -50,9 +58,12 @@ export function parseSummaryCallout(content: string): SummaryText | null {
   const summaryLines = reasonIndex >= 0 ? blockLines.slice(0, reasonIndex) : blockLines;
   const reasonLine = reasonIndex >= 0 ? blockLines[reasonIndex] : "";
 
+  const body = splitSummaryGuide(unquoteCallout(summaryLines));
+  const guide = body.guide ? validateSummaryGuide(normalized, body.guide) : [];
   return {
-    summary: alignSummaryOutline(unquoteCallout(summaryLines)),
-    reason: reasonLine.replace(/^>\s*\*\*推荐理由\*\*：/, "").trim()
+    summary: alignSummaryOutline(body.summary),
+    reason: reasonLine.replace(/^>\s*\*\*推荐理由\*\*：/, "").trim(),
+    ...(guide.length ? { guide } : {})
   };
 }
 

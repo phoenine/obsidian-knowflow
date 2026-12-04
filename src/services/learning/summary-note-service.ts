@@ -22,15 +22,16 @@ export class SummaryNoteService {
     text: SummaryText,
     meta?: Partial<SummaryFrontmatterData>,
     path = file.path
-  ): Promise<void> {
-    await this.noteOperations.runExclusive(path, async () => {
+  ): Promise<SummaryText | null> {
+    return this.noteOperations.runExclusive(path, async () => {
       if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) {
         throw new Error("文章已移动或删除，请重新生成摘要。");
       }
-      await this.app.vault.process(file, (current) => {
+      const saved = await this.app.vault.process(file, (current) => {
         const withFrontmatter = meta ? applySummaryFrontmatter(current, meta) : current;
         return upsertSummaryCallout(withFrontmatter, text);
       });
+      return parseSummaryCallout(saved);
     });
   }
 

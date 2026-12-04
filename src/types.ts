@@ -62,10 +62,17 @@ export interface NoteSummary {
   recommendedAction: "skip" | "skim" | "deep_learn" | "keep_reference";
   category: string;
   reason: string;
+  guide?: SummaryGuideEntry[];
   tags: string[];
 }
 
-export type GeneratedNoteSummary = Pick<NoteSummary, "filePath" | "title" | "summary" | "reason">;
+export interface SummaryGuideEntry {
+  heading: string;
+  label: string;
+  detail: string;
+}
+
+export type GeneratedNoteSummary = Pick<NoteSummary, "filePath" | "title" | "summary" | "reason" | "guide">;
 
 export interface QuizStats {
   total: number;
