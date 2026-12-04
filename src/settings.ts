@@ -6,6 +6,7 @@ import { MODEL_SECRET_IDS, type ModelConfigKey } from "./services/core/model-cre
 import type { AiModelConfig, AiRuntime, KnowFlowSettings } from "./types";
 import { DEEPSEEK_SEARCH_SECRET_ID, resolveDeepSeekSearchKey } from "./services/search/public-evidence";
 import { setAppLanguage, t } from "./i18n";
+import { disableButtonFeedback, enableButtonFeedback } from "./ui/dom";
 
 type SettingsTabKey = "basic" | "ai-models" | "data";
 
@@ -57,6 +58,7 @@ export class KnowFlowSettingTab extends PluginSettingTab {
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
+    enableButtonFeedback(containerEl);
     new Setting(containerEl).setName(t("settingsTitle")).setHeading();
     this.renderTabs(containerEl);
 
@@ -70,6 +72,11 @@ export class KnowFlowSettingTab extends PluginSettingTab {
       this.displayData(containerEl);
     }
     this.renderSupportFooter(containerEl);
+  }
+
+  hide(): void {
+    disableButtonFeedback(this.containerEl);
+    super.hide();
   }
 
   private displayLanguage(containerEl: HTMLElement): void {
@@ -391,6 +398,7 @@ export class KnowFlowSettingTab extends PluginSettingTab {
       maxWidth: "430px"
     });
     const link = footer.createEl("a", {
+      cls: "kf-pressable",
       attr: {
         href: "https://github.com/phoenine/KnowFlow",
         rel: "noopener noreferrer",
@@ -548,6 +556,7 @@ class DeepSeekSearchConfigModal extends Modal {
   }
 
   onOpen(): void {
+    enableButtonFeedback(this.modalEl);
     const { contentEl } = this;
     const secrets = this.app.secretStorage;
     const originalKey = secrets?.getSecret(DEEPSEEK_SEARCH_SECRET_ID) ?? "";
@@ -579,6 +588,7 @@ class DeepSeekSearchConfigModal extends Modal {
   }
 
   onClose(): void {
+    disableButtonFeedback(this.modalEl);
     this.contentEl.empty();
   }
 }
@@ -595,6 +605,7 @@ class ModelConfigModal extends Modal {
   }
 
   onOpen(): void {
+    enableButtonFeedback(this.modalEl);
     const { contentEl } = this;
     const config = this.plugin.settings[this.key];
     contentEl.empty();
@@ -710,6 +721,7 @@ class ModelConfigModal extends Modal {
   }
 
   onClose(): void {
+    disableButtonFeedback(this.modalEl);
     this.contentEl.empty();
     this.onSave();
   }

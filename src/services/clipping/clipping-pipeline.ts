@@ -124,11 +124,10 @@ export class ClippingPipeline {
       formatted = codeBlocks.content;
       let text = this.normalizeFinalBody(formatted);
       const codeChanges = confirmation.changed + codeBlocks.changed;
-      const codeInfo = [
-        codeChanges > 0 ? `修改了 ${codeChanges} 处` : codeBlocks.seen > 0 ? "代码块无需修改" : "没有代码块",
-        ...confirmation.notes
-      ].join("；");
-      await report(codeStep, codeChanges > 0 ? "completed" : "skipped", codeInfo);
+      const codeNotes = [...confirmation.notes];
+      if (codeChanges > 0) codeNotes.unshift(`修改了 ${codeChanges} 处`);
+      if (!codeNotes.length) codeNotes.push(codeBlocks.seen > 0 ? "代码块无需修改" : "没有代码块");
+      await report(codeStep, codeChanges > 0 ? "completed" : "skipped", codeNotes.join("；"));
 
       await report(imageStep);
       const imageTask = planImageRepairs(this.app, sourcePath, text, clippingSourceUrl(frontmatter));
@@ -339,12 +338,12 @@ export class ClippingPipeline {
       }
     });
     await Promise.all(workers);
-    const edited = applyFormattingEdits(content, candidates, decisions);
+    const edited = applyFormattingEdits(content, candidates, decisions, { allowCodeCorrections: true });
     const stillMangled = collectCodeCandidates(edited.content).fencedCode.filter((candidate) => candidate.needsReformat).length;
     const notes = [
       failedBatches ? `${failedBatches} 批模型确认失败` : "",
-      edited.rejectedReformats ? `${edited.rejectedReformats} 处代码重排无法确认会保留代码行为，已保留原文` : "",
-      stillMangled ? `${stillMangled} 个代码块疑似仍被压成一行` : ""
+      edited.rejectedReformats ? `${edited.rejectedReformats} 处代码块未收到可写入的完整代码，已保留原文` : "",
+      stillMangled ? `还有 ${stillMangled} 个代码块疑似未恢复排版` : ""
     ].filter(Boolean);
     return { content: edited.content, changed: edited.applied, notes };
   }

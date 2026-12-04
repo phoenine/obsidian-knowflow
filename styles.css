@@ -26,3 +26,15 @@
 .knowflow-view .kf-thinking-line.kf-thinking-line-hidden {
   display: none;
 }
+
+/* Scope press feedback to KnowFlow controls, including those made by Obsidian. */
+:is(.kf-pressable, .kf-press-scope :is(button, [role="button"], [role="switch"], summary, .clickable-icon, .modal-close-button)):not(:disabled, [aria-disabled="true"], .is-disabled):active {
+  filter: brightness(0.86) opacity(0.8);
+  scale: var(--kf-press-scale, 0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kf-press-scope, .kf-pressable {
+    --kf-press-scale: 1;
+  }
+}

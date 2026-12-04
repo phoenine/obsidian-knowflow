@@ -1,5 +1,7 @@
 import { t } from "../../i18n";
-import { prepareChatEdits, type EditCommit, type EditItem, type EditSkipReason, type NoteEdit } from "../core/note-edits";
+import { prepareChatEdits, type EditCommit, type EditItem, type EditSkipReason, type NoteEdit, type NoteEditTarget } from "../core/note-edits";
+import { CODE_BLOCK_ORDINAL, CODE_EDIT_REQUEST, locateCodeBlocks, parseCodeFormatRequest, parseOrdinal } from "./code-format-chat";
+import { protectedLineIndices, protectedRanges } from "../clipping/protected-markdown";
 
 export type { EditItem, NoteEdit };
 
@@ -7,6 +9,7 @@ const ARTICLE_EDIT_CHARS = 24000;
 const QUESTION = /[？?]|为什么|怎么|如何|是否|是什么|吗$|对吗|好吗/;
 const LEAD = "^(?:请你?|麻烦你?)?\\s*(?:帮我)?\\s*";
 const POLITE_REQUEST = /^(?:(?:could|can) you\s+|(?:能不能|能否|能|可不可以|可以|方便|是否可以)\s*(?:(?:请你?|帮我)\s*|(?=.+[？?吗么]$)))/i;
+const DEICTIC_CODE = /(?:这|此|该)(?:段|块|个)(?:\s*[A-Za-z0-9]+\s*)?代码/;
 
 export function articleEditInstruction(question: string): string {
   const text = question.trim();
@@ -30,14 +33,14 @@ export function isArticleEditQuestion(question: string): boolean {
 }
 
 /**
- * A direct instruction to change the open article. Questions, freshness checks,
- * and code-format requests stay on their own paths.
+ * A direct instruction to change the open article.
  */
 export function isArticleEditRequest(question: string): boolean {
   const text = articleEditInstruction(question).replace(/[。！!]+$/, "");
   if (!text || text.length > 800 || QUESTION.test(text)) return false;
-  if (/代码/.test(text) && /格式化|排版|修复|整理|重排|还原|补全|注释/.test(text)) return false;
+  if (/^(?:我(?:觉得|认为|建议)|建议|如果|假如|假设|不要|先不要|别)/.test(text)) return false;
   if (/过时|时效|outdated/i.test(text) && /检查|check|review/i.test(text)) return false;
+  if ((/代码/.test(text) && CODE_EDIT_REQUEST.test(text)) || /(?:拼错了|有误).{0,30}(?:改成|更正为|换成)/.test(text)) return true;
   if (new RegExp(`${LEAD}(?:把|将).{1,200}(?:改成|换成|替换成|改为|删掉|删除|去掉|改短|改长|改得|简化|重写|润色)`).test(text)) return true;
   if (new RegExp(`${LEAD}(?:修改|改写|重写|替换|删掉|删除|去掉|润色|精简)(?:一下|下)?`).test(text)) return true;
   if (new RegExp(`${LEAD}改(?:一下|下)(?:这|本)?(?:篇文章|文章|这段|这一段|这段话|标题|开头|结尾|原文|句子|表述|说法)`).test(text)) return true;
@@ -59,9 +62,9 @@ export function articleForEdit(article: string, instruction: string): { text: st
   if (article.length <= ARTICLE_EDIT_CHARS) return { text: article, truncated: false };
   const parts = [article.slice(0, 8000)];
   const seen: number[] = [];
-  for (const match of instruction.matchAll(/[「“"']([^」”"']{6,180})[」”"']/g)) {
+  for (const match of instruction.matchAll(/[「“"'`](\S[^」”"'`\n]{0,179})[」”"'`]/g)) {
     const at = article.indexOf(match[1]);
-    if (at < 0) continue;
+    if (at < 0 || article.indexOf(match[1], at + 1) >= 0) continue;
     const start = Math.max(0, at - 1200);
     if (seen.some((item) => Math.abs(item - start) < 2000)) continue;
     seen.push(start);
@@ -69,6 +72,73 @@ export function articleForEdit(article: string, instruction: string): { text: st
     if (parts.join("").length >= ARTICLE_EDIT_CHARS) break;
   }
   return { text: parts.join("\n\n[...]\n\n"), truncated: true };
+}
+
+export function articleEditTargets(article: string, instruction: string, selection?: NoteEditTarget):
+  { targets: NoteEditTarget[] } | { error: string } {
+  const markdown = article.replace(/\r\n/g, "\n");
+  const lines = markdown.split("\n");
+  const ranges = protectedRanges(lines);
+  let offset = 0;
+  const offsets = lines.map((line) => {
+    const start = offset;
+    offset += line.length + 1;
+    return start;
+  });
+  if (selection) {
+    const text = selection.text.replace(/\r\n/g, "\n");
+    if (!markdown.startsWith(text, selection.start)) return { error: t("articleEditMissing") };
+    const end = selection.start + text.length;
+    const block = ranges.find(({ start, end: last, marker, closed }) => closed && /^[`~]/.test(marker)
+      && offsets[start] <= selection.start && end <= (offsets[last + 1] ?? markdown.length));
+    if (!block) return { targets: [{ start: selection.start, text }] };
+    const start = Math.max(selection.start, offsets[block.start + 1]);
+    const bodyEnd = Math.min(end, offsets[block.end] - 1);
+    if (bodyEnd <= start) return { error: t("codeFormatEmpty") };
+    return { targets: [{ start, text: markdown.slice(start, bodyEnd),
+      codeBlock: start === offsets[block.start + 1] && bodyEnd === offsets[block.end] - 1 }] };
+  }
+  const heading = /[「“`]([^」”`\n]+)[」”`]\s*(?:一节|章节|小节)/.exec(instruction)?.[1];
+  const sectionNumber = /第\s*(\d+|[一二三四五六七八九十]{1,3})\s*节/.exec(instruction)?.[1];
+  const protectedLines = protectedLineIndices(ranges);
+  const headings = lines.flatMap((line, index) => {
+    const match = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    return match && !protectedLines.has(index) ? [{ index, depth: match[1].length, title: match[2].trim() }] : [];
+  });
+  const sections = headings.filter(({ depth }) => depth === 2);
+  const named = heading ? headings.filter(({ title }) => title === heading) : [];
+  if (heading && named.length !== 1) return { error: named.length ? t("articleEditAmbiguous") : t("articleEditMissing") };
+  const matched = named[0] ?? (sectionNumber ? sections[parseOrdinal(sectionNumber) - 1] : undefined);
+  if (sectionNumber && !matched) return { error: t("articleEditMissing") };
+  const next = matched && headings.find(({ index, depth }) => index > matched.index && depth <= matched.depth);
+  const ordinal = CODE_BLOCK_ORDINAL.exec(instruction);
+  const formatClause = ordinal
+    ? instruction.slice(0, ordinal.index + ordinal[0].length)
+    : instruction.split(/[，,；;。]|并且|顺便/)[0].replace(/(代码(?:块|片段)?)[里中](?:面)?的?(?:错误|问题|bug).*$/i, "$1");
+  const scope = parseCodeFormatRequest(formatClause);
+  if (ordinal || scope || DEICTIC_CODE.test(instruction)) {
+    const section = matched ? undefined : (DEICTIC_CODE.test(instruction) ? undefined : scope?.section);
+    const index = ordinal ? parseOrdinal(ordinal[1]) : scope?.index;
+    const located = locateCodeBlocks(markdown, { section, index: matched ? undefined : index });
+    if (located.error === "section") return { error: t("codeFormatNoSection", { section: section ?? "" }) };
+    if (located.error === "ambiguous") return { error: t("codeFormatAmbiguousSection", { section: section ?? "" }) };
+    if (located.error === "index") return { error: t("codeFormatNoIndex", { index: index ?? 0 }) };
+    let blocks = matched ? located.blocks.filter(({ candidate }) =>
+      candidate.startLine > matched.index && (!next || candidate.startLine < next.index)) : located.blocks;
+    if (matched && index !== undefined) {
+      const block = blocks[index - 1];
+      if (!block) return { error: t("codeFormatNoIndex", { index }) };
+      blocks = [block];
+    }
+    if (!blocks.length) return { error: t("codeFormatEmpty") };
+    if (index === undefined && DEICTIC_CODE.test(instruction) && blocks.length > 1) return { error: t("articleEditSelectCode") };
+    return { targets: blocks.map(({ candidate }) => ({ start: offsets[candidate.startLine + 1], text: candidate.content, codeBlock: true })) };
+  }
+  if (!matched) return { targets: [] };
+  // A section can be the insertion reference without restricting edits to its body.
+  if (/^(?:请(?:帮我)?|帮我)?\s*(?:在|往|给).{0,100}(?:之前|前面|之后|后面|节后|节前)/.test(instruction)) return { targets: [] };
+  const start = offsets[matched.index];
+  return { targets: [{ start, text: markdown.slice(start, next ? offsets[next.index] : undefined) }] };
 }
 
 const SKIP_REASON = {
@@ -92,24 +162,46 @@ export function readArticleEdits(payload: unknown): NoteEdit[] | null {
   return edits;
 }
 
-export function chatEdits(original: string, edits: readonly unknown[]): ReturnType<typeof prepareChatEdits> {
+export function chatEdits(original: string, edits: readonly unknown[], targets?: readonly NoteEditTarget[]): ReturnType<typeof prepareChatEdits> {
   const normalized: NoteEdit[] = [];
   for (const item of edits) {
     const edit = readEdit(item);
     if (edit) normalized.push(edit);
   }
-  return prepareChatEdits(original, normalized);
+  return prepareChatEdits(original, normalized, targets);
+}
+
+export function groupArticleEditPreview(items: EditItem[]): EditItem[] {
+  const grouped: EditItem[] = [];
+  const byScope = new Map<NonNullable<NoteEdit["scope"]>, EditItem>();
+  for (const item of items) {
+    const scope = item.edits[0]?.scope;
+    const group = scope && byScope.get(scope);
+    if (group) {
+      group.edits.push(...item.edits);
+      continue;
+    }
+    const copy = { ...item, edits: [...item.edits] };
+    if (scope) byScope.set(scope, copy);
+    grouped.push(copy);
+  }
+  return grouped;
 }
 
 export function renderArticleEditReview(items: EditItem[]): string {
-  const sections = items.map((item, index) => renderEdit(index, item.edits[0]));
+  const sections = items.map(({ edits }, index) => {
+    const number = `**${index + 1}**`;
+    if (!edits.length) return number;
+    if (edits.length === 1) return `${number} · ${renderEdit(edits[0])}`;
+    return [`${number} · ${t("articleEditGroup", { count: edits.length })}`, ...edits.map(renderEdit)].join("\n\n");
+  });
   const ask = items.length === 1 ? t("articleEditAskOne") : t("articleEditAsk");
   return [sections.join("\n\n---\n\n"), ask].join("\n\n");
 }
 
-export function renderArticleEditResult(commit: EditCommit, remaining: EditItem[]): string {
+export function renderArticleEditResult(commit: EditCommit, remaining: EditItem[], writtenCount = commit.written.length): string {
   const parts: string[] = [];
-  if (commit.written.length) parts.push(t("articleEditApplied", { count: commit.written.length }));
+  if (writtenCount) parts.push(t("articleEditApplied", { count: writtenCount }));
   for (const skip of commit.skipped) {
     parts.push(t("articleEditSkipped", { n: skip.index + 1, reason: t(SKIP_REASON[skip.reason]) }));
   }
@@ -140,10 +232,9 @@ function readEdit(item: unknown): NoteEdit | null {
   return { op: "replace", anchor, text };
 }
 
-function renderEdit(index: number, edit: NoteEdit | undefined): string {
-  if (!edit) return `**${index + 1}**`;
+function renderEdit(edit: NoteEdit): string {
   const label = edit.op === "insert" ? t("articleEditInsert") : edit.op === "delete" ? t("articleEditRemove") : t("articleEditReplace");
-  const parts = [`**${index + 1}** · ${label}`, `**原文**\n\n${fenced(preview(edit.anchor))}`];
+  const parts = [label, `**原文**\n\n${fenced(preview(edit.anchor))}`];
   if (edit.op === "delete") parts.push(`**修改后**\n\n${t("articleEditDelete")}`);
   else parts.push(`**修改后**\n\n${fenced(preview(edit.text ?? ""))}`);
   return parts.join("\n\n");

@@ -19,6 +19,7 @@ import { isMarkdownInFolder } from "./services/search/semantic-search";
 import { DEFAULT_SETTINGS, KnowFlowSettingTab } from "./settings";
 import { KNOWFLOW_VIEW_TYPE, type AiModelConfig, type KnowFlowSettings } from "./types";
 import { KnowFlowSidebarView } from "./ui/sidebar-view";
+import { disableButtonFeedback, enableButtonFeedback } from "./ui/dom";
 import { setAppLanguage, t } from "./i18n";
 
 export default class KnowFlowPlugin extends Plugin {
@@ -73,9 +74,12 @@ export default class KnowFlowPlugin extends Plugin {
 
     this.registerView(KNOWFLOW_VIEW_TYPE, (leaf) => new KnowFlowSidebarView(leaf, this));
 
-    this.addRibbonIcon("brain", t("openKnowflow"), () => {
+    const ribbon = this.addRibbonIcon("brain", t("openKnowflow"), () => {
       void this.activateView();
     });
+    ribbon.classList.add("kf-pressable");
+    enableButtonFeedback(ribbon);
+    this.register(() => disableButtonFeedback(ribbon));
 
     this.addCommand({
       id: "open-sidebar",
@@ -105,9 +109,11 @@ export default class KnowFlowPlugin extends Plugin {
 
     this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
       if (leaf?.view instanceof KnowFlowSidebarView) return;
-      this.refreshView();
+      this.forEachSidebar((view) => view.refreshWorkspaceContext());
     }));
-    this.registerEvent(this.app.workspace.on("file-open", () => this.refreshView()));
+    this.registerEvent(this.app.workspace.on("file-open", () => {
+      this.forEachSidebar((view) => view.refreshWorkspaceContext());
+    }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       if (file instanceof TFile) {
         void this.semanticIndex.migratePath(oldPath, file.path)
@@ -189,13 +195,14 @@ export default class KnowFlowPlugin extends Plugin {
     if (previous !== undefined) window.clearTimeout(previous);
     const timer = window.setTimeout(() => {
       this.semanticRefreshTimers.delete(file.path);
+      const refresh = () => this.forEachSidebar((view) => view.refreshAfterNoteChange(file));
       if (!this.isArticlePath(file) || (!this.semanticIndex.isBuilding() && !this.semanticIndex.hasCompatibleIndex())) {
-        this.refreshView();
+        refresh();
         return;
       }
       void this.semanticIndex.refreshFile(file)
-        .then(() => this.refreshView())
-        .catch((error) => console.error("KnowFlow: semantic refresh failed", error));
+        .catch((error) => console.error("KnowFlow: semantic refresh failed", error))
+        .then(refresh);
     }, 1500);
     this.semanticRefreshTimers.set(file.path, timer);
   }
@@ -248,10 +255,14 @@ export default class KnowFlowPlugin extends Plugin {
   }
 
   refreshView(): void {
+    this.forEachSidebar((view) => view.render());
+  }
+
+  private forEachSidebar(action: (view: KnowFlowSidebarView) => void): void {
     for (const leaf of this.app.workspace.getLeavesOfType(KNOWFLOW_VIEW_TYPE)) {
       const view = leaf.view;
       if (view instanceof KnowFlowSidebarView) {
-        view.render();
+        action(view);
       }
     }
   }

@@ -10,6 +10,10 @@ export function prepareArticleForAi(content: string): string {
     .trim();
 }
 
+export function prepareArticleForEdit(content: string): string {
+  return removeManagedCallouts(stripFrontmatter(content));
+}
+
 export function stripFrontmatter(content: string): string {
   return content
     .replace(/\r\n/g, "\n")

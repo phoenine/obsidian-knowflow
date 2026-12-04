@@ -34,7 +34,6 @@ const {
   planCodeFormatting,
   contradictsPythonLabel,
   introducesRestrictedBreak,
-  sameCodeIgnoringComments,
   repairBoldFlankingLine,
   preferTextLanguage,
   stripSequentialLineNumbers,
@@ -939,19 +938,14 @@ assert.equal(
   };
   const splitReturn = applyFormattingEdits(jsArticle, [jsCandidate], [{
     id: jsCandidate.id, action: "reformat-code", language: "javascript", content: "function f() {\n  return\n  1;\n}"
-  }], { trustReformat: true });
-  assert.equal(splitReturn.content, jsArticle, "return followed by a newline is rejected even when the caller trusts the reformat");
+  }]);
+  assert.equal(splitReturn.content, jsArticle, "return followed by a newline is rejected");
   assert.equal(splitReturn.applied, 0);
   const safeReturn = applyFormattingEdits(jsArticle, [jsCandidate], [{
     id: jsCandidate.id, action: "reformat-code", language: "javascript", content: "function f() {\n  return 1;\n}"
-  }], { trustReformat: true });
-  assert.equal(safeReturn.applied, 1, "the explicit preview path still accepts ordinary JavaScript formatting");
+  }]);
+  assert.equal(safeReturn.applied, 1, "the layout check still accepts ordinary JavaScript formatting");
 
-  // Comment-only changes: the code must stay the same once comments are ignored.
-  assert.equal(sameCodeIgnoringComments("a = 1", "# 说明\na = 1"), true);
-  assert.equal(sameCodeIgnoringComments("a = 1", "// 说明\na = 1"), true);
-  assert.equal(sameCodeIgnoringComments("a = 1", "a = 2 # changed"), false);
-  assert.equal(sameCodeIgnoringComments("return 1", "return\n2"), false);
 }
 
 await rm(tempDir, { recursive: true, force: true });

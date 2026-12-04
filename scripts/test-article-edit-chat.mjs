@@ -20,6 +20,7 @@ const {
   articleForEdit,
   readArticleEdits,
   chatEdits,
+  articleEditTargets,
   renderArticleEditReview
 } = await import(pathToFileURL(join(tempDir, "article-edit-chat.js")).href);
 
@@ -38,7 +39,13 @@ assert.equal(isArticleEditRequest("可以把第二节改短。"), false);
 assert.equal(isArticleEditRequest("为什么要把开头改短？"), false);
 assert.equal(isArticleEditRequest("总结一下这篇文章"), false);
 assert.equal(isArticleEditRequest("检查当前文章是否过时"), false);
-assert.equal(isArticleEditRequest("格式化文章中的代码块"), false);
+assert.equal(isArticleEditRequest("格式化文章中的代码块"), true);
+assert.equal(isArticleEditRequest("这段代码都需要格式化"), true);
+assert.equal(isArticleEditRequest("这段代码有 bug，帮我修复一下"), true);
+assert.equal(isArticleEditRequest("这段代码里 nam 拼错了，改成 name"), true);
+assert.equal(isArticleEditRequest("这段代码有 bug"), false);
+assert.equal(isArticleEditRequest("这段代码之前已经格式化了"), false);
+assert.equal(isArticleEditRequest("怎么修复这个代码里的 bug？"), false);
 assert.equal(isArticleEditRequest("更新"), false);
 assert.equal(isArticleEditRequest("好"), false);
 assert.equal(isEditOfferAccepted("写进文章"), true);
@@ -56,6 +63,10 @@ assert.equal(articleEditPreviewRequest("把第二节改短，先给我看看"), 
   assert.ok(!excerpt.text.endsWith("乙".repeat(8000)));
 }
 assert.equal(articleForEdit("短文章", "改短").truncated, false);
+{
+  const article = `${"甲".repeat(26000)}\n    return nam\n`;
+  assert.ok(articleForEdit(article, "把 `nam` 改成 `name`").text.includes("    return nam"));
+}
 
 assert.deepEqual(readArticleEdits({
   edits: [
@@ -73,6 +84,17 @@ assert.equal(readArticleEdits({}), null);
 assert.equal(readArticleEdits({ edits: "no" }), null);
 
 const note = "开头。\n\n用队列连接生产者和消费者。\n\n结尾。\n";
+{
+  const markdown = "开头\r\n\r\n~~~python\r\n    first = 1\r\n\r\n\r\n    last = 2\r\n~~~\r\n";
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const original = "    first = 1\n\n\n    last = 2";
+  const selection = { start: normalized.indexOf("~~~python"), text: normalized.slice(normalized.indexOf("~~~python")) };
+  const { targets } = articleEditTargets(markdown, "整理选中的代码", selection);
+  assert.deepEqual(targets, [{ start: normalized.indexOf(original), text: original, codeBlock: true }]);
+  const before = chatEdits(markdown, [{ op: "replace", anchor: original, text: "    first = 3" }], targets);
+  assert.equal(before.items.length, 1, "anchors can match raw indentation and blank lines");
+  assert.equal(chatEdits(markdown, [{ op: "delete", anchor: "~~~\r\n" }]).rejected[0].reason, "protected");
+}
 {
   const prepared = chatEdits(note, [{ before: "用队列连接生产者和消费者。", after: "用队列解耦生产者和消费者。" }]);
   assert.equal(prepared.items.length, 1);

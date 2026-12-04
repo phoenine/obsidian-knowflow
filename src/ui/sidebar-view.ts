@@ -4,7 +4,7 @@ import { ARTICLE_CATEGORIES } from "../services/clipping/clipping-pipeline";
 import { createDailyTaskPlan, type DailyTaskCandidate } from "../services/learning/daily-tasks";
 import { summarizeWeeklyReviewActivity } from "../services/learning/review-activity";
 import { summaryHeadingKey } from "../services/learning/summary-guide";
-import { insertBelowCursor } from "../services/chat/editor-bridge";
+import { insertBelowCursor, noteSelection } from "../services/chat/editor-bridge";
 import { localDateKey } from "../services/core/local-date";
 import { KNOWFLOW_VIEW_TYPE, type ArticleStats, type ChatMessage, type ChatThread, type DailyReviewSession, type DailyTask, type DailyTaskPlan, type KnowledgePoint, type NoteSummary, type PipelineUiState, type QuizSession, type RelatedNote, type ViewContext } from "../types";
 import { displayLearningStatus, t } from "../i18n";
@@ -12,11 +12,12 @@ import { renderArticleDetailView } from "./article-detail-view";
 import { renderTaskOverviewView } from "./task-overview-view";
 import { renderChatComposer, renderCollapsedChatComposer } from "./chat-composer";
 import { renderChatHistoryPopover } from "./chat-history-view";
-import { renderClippingView, updateStreamingReasoning } from "./clipping-view";
-import { applyActionLayout, button, formatDate, iconButton, row, section, setStyles, text } from "./dom";
+import { renderClippingView, renderSummaryCard, updateStreamingReasoning, type SummaryCardProps } from "./clipping-view";
+import { applyActionLayout, button, disableButtonFeedback, enableButtonFeedback, formatDate, iconButton, row, section, setStyles, text } from "./dom";
 import { renderQuizResultsView } from "./quiz-results-view";
 import { renderQuizTestView } from "./quiz-test-view";
 import { renderKnowledgePointsOverview } from "./knowledge-points-view";
+import { renderRelevantNotesCard } from "./relevant-notes-view";
 import { renderShell } from "./shell";
 import { SummaryController } from "./controllers/summary-controller";
 import { QuizController } from "./controllers/quiz-controller";
@@ -65,6 +66,8 @@ export class KnowFlowSidebarView extends ItemView {
   private knowledgePointView: KnowledgePointViewState | null = null;
   private pipelineStates = new Map<string, PipelineUiState>();
   private renderedContextKey: string | null = null;
+  private renderedWorkspaceKey: string | null = null;
+  private renderedArticleMetadata = "";
   private composerExpanded = false;
   private composerPreference: "auto" | "open" | "closed" = "auto";
   private composerHostBox = "";
@@ -89,8 +92,18 @@ export class KnowFlowSidebarView extends ItemView {
     private plugin: KnowFlowPlugin
   ) {
     super(leaf);
-    this.summaryController = new SummaryController(this.app, plugin, (filePath) => {
-      if (this.plugin.router.getContext().activeFile?.path === filePath) this.render();
+    this.summaryController = new SummaryController(this.app, plugin, (filePath, reason) => {
+      const context = this.plugin.router.getContext();
+      const file = context.activeFile;
+      if (file?.path !== filePath) return;
+      const root = this.getVisibleArticleRoot(context);
+      if (!root) return;
+      if (reason === "generation") {
+        this.render();
+        return;
+      }
+      const card = root.querySelector<HTMLElement>(".kf-summary");
+      if (card) renderSummaryCard(root, this.getSummaryCardProps(file, context.mode), card);
     });
     this.chatController = new ChatController(this.app, plugin, () => this.render());
     this.quizController = new QuizController(
@@ -120,11 +133,13 @@ export class KnowFlowSidebarView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    enableButtonFeedback(this.contentEl);
     this.render();
     this.watchComposerHost();
   }
 
   async onClose(): Promise<void> {
+    disableButtonFeedback(this.contentEl);
     this.composerResizeObserver?.disconnect();
     this.composerResizeObserver = null;
     if (this.thinkingFrame) window.cancelAnimationFrame(this.thinkingFrame);
@@ -132,10 +147,43 @@ export class KnowFlowSidebarView extends ItemView {
     await super.onClose();
   }
 
+  refreshWorkspaceContext(): void {
+    const context = this.plugin.router.getContext();
+    if (this.renderedWorkspaceKey !== workspaceContextKey(context)) this.render();
+  }
+
+  refreshAfterNoteChange(changed: TFile): void {
+    const context = this.plugin.router.getContext();
+    if (this.renderedContextKey !== workspaceContextKey(context)) return;
+    if (context.mode === "task-overview") {
+      this.render();
+      return;
+    }
+    const root = this.getVisibleArticleRoot(context);
+    const file = context.activeFile;
+    if (!root || !file) return;
+    if (changed.path === file.path) {
+      const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      if (this.renderedArticleMetadata !== this.getArticleMetadataKey(frontmatter)) {
+        this.render();
+        return;
+      }
+      this.summaryController.getSummaryText(file);
+    }
+    this.refreshRelatedNotesCard(root, file);
+  }
+
+  private getVisibleArticleRoot(context: ViewContext): HTMLElement | null {
+    if (context.mode !== "article-detail" && context.mode !== "clipping") return null;
+    if (this.renderedContextKey !== workspaceContextKey(context)) return null;
+    return (this.containerEl.children[1] as HTMLElement | undefined) ?? null;
+  }
+
   render(composerFocus?: ComposerFocus, draft?: string): void {
-    this.leaveChatIfArticleChanged();
+    const context = this.plugin.router.getContext();
+    this.leaveChatIfArticleChanged(context);
     const root = this.containerEl.children[1] as HTMLElement;
-    const nextContextKey = this.getRenderContextKey();
+    const nextContextKey = this.getRenderContextKey(context);
     const currentScroll = root.querySelector<HTMLElement>(".kf-content")?.scrollTop ?? 0;
     const contextChanged = this.renderedContextKey !== nextContextKey;
     const shouldRestoreScroll = !contextChanged;
@@ -165,6 +213,7 @@ export class KnowFlowSidebarView extends ItemView {
       position: "relative"
     });
     this.renderedContextKey = nextContextKey;
+    this.renderedWorkspaceKey = workspaceContextKey(context);
 
     if (this.chatController.activeThread) {
       this.renderChatThread(root, this.chatController.activeThread);
@@ -190,7 +239,6 @@ export class KnowFlowSidebarView extends ItemView {
       return;
     }
 
-    const context = this.plugin.router.getContext();
     if (
       this.composerPreference === "auto"
       && context.activeFile
@@ -226,28 +274,17 @@ export class KnowFlowSidebarView extends ItemView {
   private renderClipping(root: HTMLElement, context: ViewContext): void {
     const file = context.activeFile;
     if (!file) return this.renderEmpty(root);
-    const summary = this.getSummaryViewModel(file);
-    const summaryPending = this.summaryController.isPending(file.path);
-    const summaryError = this.summaryController.getError(file.path);
-    const streamingText = this.summaryController.getStreamingText(file.path);
-    const streamingReasoning = this.summaryController.getStreamingReasoning(file.path);
     const pipelineState = this.pipelineStates.get(file.path);
     const persistedPipeline = this.plugin.store.getPipelineStatus(file.path);
-    // 重新生成时不展示旧摘要正文，避免和流式过程叠在一起。阅读价值和分类仍取自 Frontmatter。
-    const displaySummary = summaryPending ? null : summary;
     const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    this.renderedArticleMetadata = this.getArticleMetadataKey(frontmatter);
     const readingValue = this.getFrontmatterReadingValueNumber(frontmatter) ?? 0;
     const suggestedCategory = this.getFrontmatterCategory(frontmatter);
     const related = this.getRelatedNotesProps(file);
 
     renderClippingView(root, {
       title: file.basename,
-      summary: displaySummary,
-      summaryPending,
-      summaryError,
-      streamingText,
-      streamingReasoning,
-      sourceLabel: t("clippingSource"),
+      ...this.getSummaryCardProps(file, context.mode),
       pipelineState,
       persistedPipeline,
       currentCategory: this.categoryFolderName(file.path, `${this.plugin.settings.articlesFolder}/`) ?? undefined,
@@ -256,10 +293,6 @@ export class KnowFlowSidebarView extends ItemView {
       recommendedActionLabel: readingValue > 0
         ? this.recommendedActionLabel(this.recommendedActionFromReadingValue(readingValue))
         : "--",
-      renderMarkdownSummary: (parent, markdown) => void this.renderMarkdownSummary(parent, markdown, file.path),
-      onOpenSummaryHeading: (heading) => void this.openSummaryHeading(file, heading),
-      onRefreshSummary: () => this.ensureSummary(file, true),
-      onGenerateSummary: () => this.ensureSummary(file, true),
       onRunPipeline: async () => {
         await this.runPipeline(file);
       },
@@ -278,7 +311,8 @@ export class KnowFlowSidebarView extends ItemView {
   private async ensureSummary(file: TFile, force: boolean): Promise<void> {
     await this.summaryController.ensureSummary(file, force, {
       onDelta: (visible, reasoning) => {
-        if (this.plugin.router.getContext().activeFile?.path !== file.path) return;
+        const context = this.plugin.router.getContext();
+        if (context.activeFile?.path !== file.path || !this.getVisibleArticleRoot(context)) return;
         const needsContentEl = Boolean(visible) && !this.streamingSummaryContentEl;
         const needsReasoningEl = !visible && Boolean(reasoning) && !this.streamingSummaryReasoningLatestEl;
         if (needsContentEl || needsReasoningEl) {
@@ -477,13 +511,10 @@ export class KnowFlowSidebarView extends ItemView {
     if (!file) return this.renderEmpty(root);
 
     const summary = this.getSummaryViewModel(file);
-    const summaryPending = this.summaryController.isPending(file.path);
-    const summaryError = this.summaryController.getError(file.path);
-    const streamingText = this.summaryController.getStreamingText(file.path);
-    const streamingReasoning = this.summaryController.getStreamingReasoning(file.path);
     const quiz = this.quizController.getQuizStats(file.path);
     const knowledgePoints = this.quizController.getKnowledgePointData(file.path);
     const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    this.renderedArticleMetadata = this.getArticleMetadataKey(frontmatter);
     const readingValue = this.getFrontmatterReadingValue(frontmatter) ?? (summary && summary.readingValue > 0 ? `${summary.readingValue}/5` : "--");
     const learningStatus = displayLearningStatus(this.getFrontmatterLearningStatus(frontmatter) ?? (this.plugin.store.isLearned(file.path) ? "已学习" : "未学习"));
     const pipelineState = this.pipelineStates.get(file.path);
@@ -496,12 +527,7 @@ export class KnowFlowSidebarView extends ItemView {
       readingValue,
       learningStatus,
       knowledgePointCount: knowledgePoints?.groups.flatMap((group) => group.points).length ?? null,
-      summary: summaryPending ? null : summary,
-      summaryPending,
-      summaryError,
-      streamingText,
-      streamingReasoning,
-      sourceLabel: t("sourceArticle"),
+      ...this.getSummaryCardProps(file, context.mode, summary),
       pipelineState,
       persistedPipeline,
       currentCategory: this.categoryFolderName(file.path, `${this.plugin.settings.articlesFolder}/`) ?? undefined,
@@ -514,10 +540,6 @@ export class KnowFlowSidebarView extends ItemView {
       },
       quizPending: this.quizController.isQuizPending(file.path) || this.quizOpenPath === file.path,
       hasAttempt: (quiz?.answered ?? 0) > 0,
-      renderMarkdownSummary: (parent, markdown) => void this.renderMarkdownSummary(parent, markdown, file.path),
-      onOpenSummaryHeading: (heading) => void this.openSummaryHeading(file, heading),
-      onRefreshSummary: () => this.ensureSummary(file, true),
-      onGenerateSummary: () => this.ensureSummary(file, true),
       onShowKnowledgePoints: () => this.openKnowledgePoints(file),
       onOpenQuiz: () => void this.openQuiz(file),
       ...related
@@ -847,49 +869,11 @@ export class KnowFlowSidebarView extends ItemView {
   private renderChatChoices(parent: HTMLElement, thread: ChatThread, message: ChatMessage, file: TFile | null): void {
     const choices = this.chatController.replyChoices(thread, message);
     if (!choices.length) return;
-    const selection = this.chatController.freshnessSelection(thread, message);
-    const picker = selection ? row(parent, "kf-freshness-selection") : null;
     const choiceRow = row(parent);
     setStyles(choiceRow, { flexWrap: "wrap", gap: "8px", width: "100%" });
-    const [primary] = choices.map((choice, index) => button(choiceRow, choice.label, () => {
+    choices.forEach((choice, index) => button(choiceRow, choice.label, () => {
       void this.submitChat(choice.reply, this.plugin.router.getContext(), file);
     }, index === 0));
-    if (!selection || !picker) return;
-
-    picker.setAttribute("role", "group");
-    picker.setAttribute("aria-label", t("freshnessSelectItems"));
-    setStyles(picker, { flexWrap: "wrap", gap: "8px" });
-    const checkbox = (caption: string): HTMLInputElement => {
-      const label = picker.createEl("label");
-      setStyles(label, { alignItems: "center", display: "inline-flex", gap: "4px" });
-      const input = label.createEl("input", { attr: { type: "checkbox" } });
-      label.createSpan({ text: caption });
-      return input;
-    };
-    const selectAll = selection.count > 1 ? checkbox(t("freshnessSelectAll")) : null;
-    const items = Array.from({ length: selection.count }, (_, index) => {
-      const input = checkbox(t("freshnessSelectItem", { n: index + 1 }));
-      input.checked = selection.selected.includes(index);
-      return input;
-    });
-    const reflectCount = (count: number): void => {
-      primary.disabled = count === 0;
-      primary.style.opacity = count ? "" : "0.55";
-      if (!selectAll) return;
-      selectAll.checked = count === items.length;
-      selectAll.indeterminate = count > 0 && count < items.length;
-    };
-    const change = (): void => {
-      const indexes = items.flatMap((input, index) => input.checked ? [index] : []);
-      const selected = this.chatController.selectFreshnessItems(thread, message, indexes);
-      reflectCount(selected ? indexes.length : 0);
-    };
-    for (const item of items) item.addEventListener("change", change);
-    selectAll?.addEventListener("change", () => {
-      for (const item of items) item.checked = selectAll.checked;
-      change();
-    });
-    reflectCount(selection.selected.length);
   }
 
   private renderComposer(root: HTMLElement, context: ViewContext, label: string, file: TFile | null): void {
@@ -1083,6 +1067,7 @@ export class KnowFlowSidebarView extends ItemView {
       },
       useVaultSearch: this.vaultSearchEnabled,
       contextPaths: Array.from(this.chatContextPaths),
+      selection: file && !replay ? noteSelection(this.app, file.path) : undefined,
       replay
     });
   }
@@ -1108,7 +1093,7 @@ export class KnowFlowSidebarView extends ItemView {
     const collapsed = this.composerExpanded ? undefined : this.collapsedChats.get(this.getRenderContextKey());
     const attachedPaths = collapsed ? new Set(collapsed.contextPaths) : this.chatContextPaths;
     return {
-      notes: fresh ? cached.notes.map((note) => {
+      notes: cached?.notes.map((note) => {
         const target = this.app.vault.getAbstractFileByPath(note.path);
         const frontmatter = target instanceof TFile ? this.app.metadataCache.getFileCache(target)?.frontmatter : undefined;
         return {
@@ -1116,21 +1101,26 @@ export class KnowFlowSidebarView extends ItemView {
           briefDescription: this.getFrontmatterBriefDescription(frontmatter),
           addedToChat: attachedPaths.has(note.path)
         };
-      }) : [],
-      loading: this.relatedNoteLoads.has(file.path),
+      }) ?? [],
+      loading: !cached && this.relatedNoteLoads.has(file.path),
       error: this.relatedNoteErrors.get(file.path),
       indexReady: this.plugin.semanticIndex.isReady(),
       indexBuilding: this.plugin.semanticIndex.isBuilding(),
       indexScope: this.plugin.settings.articlesFolder,
       onBuildIndex: () => this.buildSemanticIndex(),
       onRetry: () => {
-        this.relatedNoteErrors.delete(file.path);
         void this.loadRelatedNotes(file);
-        this.render();
+        const root = this.getVisibleArticleRoot(this.plugin.router.getContext());
+        if (root) this.refreshRelatedNotesCard(root, file);
       },
       onOpen: (path: string) => void this.app.workspace.openLinkText(path, file.path, false),
       onAddToChat: (path: string) => this.openComposer(path)
     };
+  }
+
+  private refreshRelatedNotesCard(root: HTMLElement, file: TFile): void {
+    const card = root.querySelector<HTMLElement>(".kf-relevant-notes");
+    if (card) renderRelevantNotesCard(root, this.getRelatedNotesProps(file), card);
   }
 
   private relatedNoteCandidateKey(notes: RelatedNote[]): string {
@@ -1142,6 +1132,8 @@ export class KnowFlowSidebarView extends ItemView {
 
   private async loadRelatedNotes(file: TFile): Promise<void> {
     const path = file.path;
+    if (this.relatedNoteLoads.has(path)) return;
+    const firstLoad = !this.relatedNotes.has(path);
     const mtime = file.stat.mtime;
     const indexUpdatedAt = this.plugin.semanticIndex.getStats().updatedAt;
     this.relatedNoteLoads.add(path);
@@ -1155,9 +1147,14 @@ export class KnowFlowSidebarView extends ItemView {
       this.relatedNoteErrors.set(path, error instanceof Error ? error.message : String(error));
     } finally {
       this.relatedNoteLoads.delete(path);
-      if (this.plugin.router.getContext().activeFile?.path === file.path) {
-        if (this.composerPreference === "auto") this.composerFitPending = true;
-        this.render();
+      const context = this.plugin.router.getContext();
+      const root = this.getVisibleArticleRoot(context);
+      if (root && context.activeFile?.path === path) {
+        this.refreshRelatedNotesCard(root, file);
+        if (firstLoad && this.composerPreference === "auto") {
+          this.composerFitPending = true;
+          this.finishAutoComposer(root, false);
+        }
       }
     }
   }
@@ -1329,6 +1326,29 @@ export class KnowFlowSidebarView extends ItemView {
     };
   }
 
+  private getSummaryCardProps(file: TFile, mode: ViewContext["mode"], summary = this.getSummaryViewModel(file)): SummaryCardProps {
+    const pending = this.summaryController.isPending(file.path);
+    return {
+      summary: pending ? null : summary,
+      summaryPending: pending,
+      summaryError: this.summaryController.getError(file.path),
+      streamingText: this.summaryController.getStreamingText(file.path),
+      streamingReasoning: this.summaryController.getStreamingReasoning(file.path),
+      sourceLabel: t(mode === "clipping" ? "clippingSource" : "sourceArticle"),
+      renderMarkdownSummary: (parent, markdown) => void this.renderMarkdownSummary(parent, markdown, file.path),
+      onOpenSummaryHeading: (heading) => void this.openSummaryHeading(file, heading),
+      onRefreshSummary: () => this.ensureSummary(file, true),
+      onGenerateSummary: () => this.ensureSummary(file, true)
+    };
+  }
+
+  private getArticleMetadataKey(frontmatter: Record<string, unknown> | undefined): string {
+    return JSON.stringify([
+      this.getFrontmatterReadingValue(frontmatter), this.getFrontmatterReadingValueNumber(frontmatter),
+      this.getFrontmatterCategory(frontmatter), this.getFrontmatterLearningStatus(frontmatter)
+    ]);
+  }
+
 
   private summarizeArticles(scopePath: string, files: TFile[]): {
     stats: ArticleStats;
@@ -1498,9 +1518,7 @@ export class KnowFlowSidebarView extends ItemView {
   }
 
   /** Follow workspace navigation while letting explicitly opened chats stay visible. */
-  private leaveChatIfArticleChanged(): void {
-    const context = this.plugin.router?.getContext();
-    if (!context) return;
+  private leaveChatIfArticleChanged(context: ViewContext): void {
     const thread = this.chatController.activeThread;
     const activePath = context.activeFile?.path ?? null;
     const previousPath = this.chatWorkspacePath;
@@ -1523,7 +1541,7 @@ export class KnowFlowSidebarView extends ItemView {
     this.composerPreference = "closed";
   }
 
-  private getRenderContextKey(): string {
+  private getRenderContextKey(context?: ViewContext): string {
     if (this.chatController.activeThread) return `chat:${this.chatController.activeThread.id}`;
     if (this.quizSession?.reviewDate) return `review:${this.quizSession.reviewDate}`;
     if (this.quizSession) return `quiz:${this.quizSession.filePath}`;
@@ -1531,8 +1549,7 @@ export class KnowFlowSidebarView extends ItemView {
     if (this.knowledgePointView) {
       return `knowledge:${this.knowledgePointView.filePath}`;
     }
-    const context = this.plugin.router.getContext();
-    return `${context.mode}:${context.activeFile?.path ?? context.selectedPath ?? ""}`;
+    return workspaceContextKey(context ?? this.plugin.router.getContext());
   }
 
   private restoreScroll(scrollTop: number, shouldRestore: boolean): void {
@@ -1586,6 +1603,10 @@ export class KnowFlowSidebarView extends ItemView {
     }
   }
 
+}
+
+function workspaceContextKey(context: ViewContext): string {
+  return `${context.mode}:${context.activeFile?.path ?? context.selectedPath ?? ""}`;
 }
 
 function renderThinkingLine(parent: HTMLElement, reasoning: string): HTMLElement {

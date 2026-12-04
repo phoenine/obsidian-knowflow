@@ -11,6 +11,7 @@ await esbuild.build({
   entryPoints: {
     "chat-controller": "src/ui/controllers/chat-controller.ts",
     "summary-controller": "src/ui/controllers/summary-controller.ts",
+    "dom": "src/ui/dom.ts",
     "sidebar-view": "src/ui/sidebar-view.ts",
     "chat-note-service": "src/services/chat/chat-note-service.ts"
   },
@@ -41,13 +42,14 @@ await esbuild.build({
 
 const { ChatController } = await import(pathToFileURL(join(tempDir, "chat-controller.js")).href);
 const { SummaryController } = await import(pathToFileURL(join(tempDir, "summary-controller.js")).href);
+const { bindButtonAction, disableButtonFeedback, enableButtonFeedback } = await import(pathToFileURL(join(tempDir, "dom.js")).href);
 const { KnowFlowSidebarView } = await import(pathToFileURL(join(tempDir, "sidebar-view.js")).href);
 const { ChatNoteService } = await import(pathToFileURL(join(tempDir, "chat-note-service.js")).href);
 
 function chatElement(tag = "div", props = {}, elements = []) {
   const listeners = new Map();
   const element = {
-    tag, props, style: {}, ownerDocument: {}, disabled: false,
+    tag, props, style: {}, dataset: {}, ownerDocument: {}, disabled: false,
     createDiv: (options) => chatElement("div", options, elements),
     createSpan: (options) => chatElement("span", options, elements),
     createEl: (name, options) => chatElement(name, options, elements),
@@ -61,6 +63,68 @@ function chatElement(tag = "div", props = {}, elements = []) {
   };
   elements.push(element);
   return element;
+}
+
+{
+  const captures = new Set();
+  const classes = new Set();
+  const handlers = new Map();
+  const animations = [];
+  let reducedMotion = false;
+  let disabled = false;
+  let activates = 0;
+  const control = {
+    ownerDocument: { defaultView: { matchMedia: () => ({ matches: reducedMotion }) } },
+    closest(selector) { return selector.includes(":disabled") && disabled ? this : null; },
+    animate(frames, options) { animations.push({ frames, options }); },
+    setAttribute(name, value) { assert.deepEqual([name, value], ["role", "button"]); },
+    addEventListener(name, callback) { handlers.set(name, callback); },
+    click() {
+      dispatchFromIcon();
+      handlers.get("click")();
+    }
+  };
+  const root = {
+    classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name) },
+    contains: (candidate) => candidate === control,
+    addEventListener(type, callback, capture) {
+      assert.deepEqual([type, capture], ["click", true]);
+      captures.add(callback);
+    },
+    removeEventListener(type, callback, capture) {
+      assert.deepEqual([type, capture], ["click", true]);
+      captures.delete(callback);
+    }
+  };
+  function dispatchFromIcon() {
+    const event = { target: { closest: (selector) => selector.includes("button") ? control : null } };
+    for (const capture of captures) capture.call(root, event);
+  }
+
+  enableButtonFeedback(root);
+  enableButtonFeedback(root);
+  assert.ok(classes.has("kf-press-scope"));
+  dispatchFromIcon();
+  assert.equal(animations.length, 1, "clicking an icon inside a dynamically added control has one animation");
+  assert.equal(animations[0].frames[0].scale, "0.96");
+  assert.ok(animations[0].options.duration > 0);
+
+  disabled = true;
+  dispatchFromIcon();
+  assert.equal(animations.length, 1, "disabled controls provide no press feedback");
+  disabled = false;
+  reducedMotion = true;
+  bindButtonAction(control, () => { activates += 1; });
+  let prevented = false;
+  handlers.get("keydown")({ key: " ", repeat: false, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true, "Space activates the control without scrolling");
+  assert.equal(activates, 1);
+  assert.equal(animations.length, 2, "keyboard activation uses the same click feedback");
+  assert.ok(animations[1].frames.every((frame) => !("scale" in frame)), "reduced motion keeps only a tone change");
+
+  disableButtonFeedback(root);
+  assert.equal(classes.size, 0);
+  assert.equal(captures.size, 0);
 }
 
 {
@@ -102,6 +166,7 @@ function chatElement(tag = "div", props = {}, elements = []) {
   const file = { path: "Articles/Summary.md", basename: "Summary", stat: { mtime: 1 } };
   const stateChanges = [];
   let saved = null;
+  let stored = null;
   const app = { vault: { read: async () => "文章正文" } };
   const plugin = {
     settings: {},
@@ -127,7 +192,7 @@ function chatElement(tag = "div", props = {}, elements = []) {
         saved = text;
         return text;
       },
-      loadSummaryText: async () => null
+      loadSummaryText: async () => stored
     }
   };
   const controller = new SummaryController(app, plugin, (path) => stateChanges.push(path));
@@ -141,6 +206,59 @@ function chatElement(tag = "div", props = {}, elements = []) {
   assert.deepEqual(controller.getSummaryText(file), { summary: "核心观点\n- 内容", reason: "理由" });
   assert.equal(controller.isPending(file.path), false);
   assert.deepEqual(stateChanges, [file.path, file.path]);
+
+  stored = { ...saved };
+  file.stat.mtime += 1;
+  assert.deepEqual(controller.getSummaryText(file), saved, "keep showing the existing summary during a body-only save");
+  await new Promise(setImmediate);
+  assert.deepEqual(stateChanges, [file.path, file.path], "reading back identical text must not notify the sidebar");
+
+  stored = { ...saved, reason: "更新后的理由" };
+  file.stat.mtime += 1;
+  assert.deepEqual(controller.getSummaryText(file), saved, "keep the previous text until the read completes");
+  await new Promise(setImmediate);
+  assert.deepEqual(controller.getSummaryText(file), stored);
+  assert.deepEqual(stateChanges, [file.path, file.path, file.path]);
+
+  const previous = stored;
+  const entry = { heading: "实现细节", label: "实现", detail: "跳到实现细节" };
+  stored = { ...previous, guide: [entry] };
+  file.stat.mtime += 1;
+  assert.deepEqual(controller.getSummaryText(file), previous, "keep the previous summary until the guide loads");
+  await new Promise(setImmediate);
+  assert.deepEqual(controller.getSummaryText(file), stored);
+  assert.deepEqual(stateChanges, [file.path, file.path, file.path, file.path], "a guide-only change refreshes the summary card");
+
+  stored = { ...stored, guide: [{ ...entry }] };
+  file.stat.mtime += 1;
+  controller.getSummaryText(file);
+  await new Promise(setImmediate);
+  assert.equal(stateChanges.length, 4, "identical guide entries do not refresh the summary card");
+}
+
+{
+  const file = { path: "Articles/Before.md", stat: { mtime: 1 } };
+  const reads = [];
+  const stateChanges = [];
+  const current = { summary: "Current summary", reason: "" };
+  let finishOldRead;
+  const plugin = { summaryNotes: {
+    loadSummaryText(target) {
+      reads.push(target.path);
+      if (reads.length > 1) return Promise.resolve(current);
+      return new Promise((resolve) => { finishOldRead = resolve; });
+    }
+  } };
+  const controller = new SummaryController({}, plugin, (...change) => stateChanges.push(change));
+  assert.equal(controller.getSummaryText(file), undefined);
+  file.path = "Articles/After.md";
+  assert.equal(controller.getSummaryText(file), undefined);
+  assert.deepEqual(reads, ["Articles/Before.md"], "there is only one pending read for the note");
+  finishOldRead({ summary: "Old read", reason: "" });
+  await new Promise(setImmediate);
+  assert.deepEqual(reads, ["Articles/Before.md", "Articles/After.md"]);
+  assert.deepEqual(stateChanges, [[file.path, "text"]], "the renamed note gets its own refresh");
+  assert.deepEqual(controller.getSummaryText(file), current);
 }
 
 {
@@ -170,8 +288,9 @@ function chatElement(tag = "div", props = {}, elements = []) {
       },
       apply: async (target, snapshot, selected) => {
         assert.equal(target, file);
-        assert.equal(snapshot, review);
+        assert.equal(snapshot.path, review.path);
         writes.push([...selected]);
+        return { written: selected.size, skipped: [] };
       }
     }
   };
@@ -190,50 +309,32 @@ function chatElement(tag = "div", props = {}, elements = []) {
   assert.match(checked.content, /要不要按这些建议更新原文/);
   assert.deepEqual(writes, []);
   assert.deepEqual(controller.replyChoices(controller.activeThread, checked).map((choice) => choice.reply), ["更新", "不用"], "freshness offers only update and decline");
-  const missing = await ask("应用第 3 条");
-  assert.deepEqual(controller.replyChoices(controller.activeThread, checked), [], "buttons hide once the user has replied");
-  assert.deepEqual(controller.replyChoices(controller.activeThread, missing).map((choice) => choice.reply), ["更新", "不用"]);
-  assert.deepEqual(writes, []);
-  assert.match((await ask("更新")).content, /请先勾选/);
-  assert.deepEqual(writes, [], "an invalid number cannot authorize all updates");
-  assert.match((await ask("apply: 1 · replace · outdated")).content, /不符/);
-  assert.match((await ask("update")).content, /请先勾选/);
-  assert.deepEqual(writes, [], "an unrecognized label cannot authorize all updates");
-  const picked = await ask("应用：2 · 修正 · 已经失效");
-  assert.match(picked.content, /将只写入第 2 项/);
-  assert.deepEqual(controller.replyChoices(controller.activeThread, picked).map((choice) => choice.reply), ["更新", "不用"]);
-  assert.deepEqual(writes, []);
   const view = new KnowFlowSidebarView({ app }, { ...plugin, router: { getContext: () => ({ mode: "article-detail", activeFile: file }) } });
   view.chatController = controller;
-  let confirmation;
-  view.submitChat = (question) => { confirmation = ask(question); };
   const elements = [];
-  view.renderChatChoices(chatElement("div", {}, elements), controller.activeThread, picked, file);
-  const [selectAll, ...boxes] = elements.filter((element) => element.tag === "input");
-  const buttons = elements.filter((element) => element.tag === "button");
-  assert.deepEqual(buttons.map(({ props }) => props.text), ["更新", "不用"]);
-  assert.deepEqual(boxes.map(({ checked }) => checked), [false, true]);
-  assert.equal(selectAll.indeterminate, true);
-  selectAll.checked = true;
-  selectAll.emit("change");
-  assert.deepEqual(boxes.map(({ checked }) => checked), [true, true]);
-  selectAll.checked = false;
-  selectAll.emit("change");
-  assert.deepEqual(boxes.map(({ checked }) => checked), [false, false]);
-  assert.equal(buttons[0].disabled, true);
-  buttons[0].emit("click");
-  assert.equal(confirmation, undefined);
-  boxes[1].checked = true;
-  boxes[1].emit("change");
-  assert.equal(buttons[0].disabled, false);
-  buttons[0].emit("click");
-  await confirmation;
-  assert.deepEqual(writes, [[1]]);
+  view.renderChatChoices(chatElement("div", {}, elements), controller.activeThread, checked, file);
+  assert.deepEqual(elements.filter(({ tag }) => tag === "button").map(({ props }) => props.text), ["更新", "不用"]);
+  assert.equal(elements.some(({ tag }) => tag === "input"), false, "no checkboxes are rendered");
+
+  const missing = await ask("只更新第十九项");
+  assert.match(missing.content, /当前有 2 条更新/);
+  assert.deepEqual(controller.replyChoices(controller.activeThread, checked), [], "buttons hide once the user has replied");
+  assert.deepEqual(controller.replyChoices(controller.activeThread, missing), []);
+  assert.deepEqual(writes, []);
+  assert.match((await ask("更新")).content, /请重新输入要更新的编号/);
+  assert.deepEqual(writes, [], "an invalid number cannot authorize all updates");
+  assert.match((await ask("apply: 1 · replace · outdated")).content, /不符/);
+  assert.match((await ask("update")).content, /请重新输入要更新的编号/);
+  assert.deepEqual(writes, [], "an unrecognized label cannot authorize all updates");
+  assert.match((await ask("只更新第 100 项")).content, /当前有 2 条更新/);
+  assert.match((await ask("only update item 100")).content, /当前有 2 条更新/);
+  assert.deepEqual(writes, [], "an out-of-range reply preserves the review without writing");
+  const picked = await ask("只更新第 2 项");
+  assert.match(picked.content, /已更新 1 项/);
+  assert.deepEqual(writes, [[1]], "an explicit item number writes it directly");
   await ask("检查并更新这篇文章");
   assert.deepEqual(writes, [[1]], "check-and-update waits for confirmation");
-  await ask("应用第 1、2 条");
-  assert.deepEqual(writes, [[1]]);
-  await ask("更新");
+  await ask("更新第 1、2 条");
   assert.deepEqual(writes, [[1], [0, 1]]);
   controller.activeThread = null;
   assert.match((await ask("应用全部")).content, /本对话没有可应用/);
@@ -245,8 +346,13 @@ function chatElement(tag = "div", props = {}, elements = []) {
   assert.deepEqual(controller.replyChoices(controller.activeThread, declined), []);
 
   assert.deepEqual(writes, [[1], [0, 1]]);
-  await ask("检查当前文章是否过时");
-  const accepted = await ask("更新");
+  const finalReview = await ask("检查当前文章是否过时");
+  let confirmation;
+  view.submitChat = (question) => { confirmation = ask(question); };
+  const controls = [];
+  view.renderChatChoices(chatElement("div", {}, controls), controller.activeThread, finalReview, file);
+  controls.find(({ tag, props }) => tag === "button" && props.text === "更新").emit("click");
+  const accepted = await confirmation;
   assert.match(accepted.content, /已更新 2 项，写在对应章节里/);
   assert.doesNotMatch(accepted.content, /原文/);
   assert.deepEqual(writes.at(-1), [0, 1]);
@@ -286,7 +392,10 @@ function chatElement(tag = "div", props = {}, elements = []) {
     const context = { mode: "article-detail", activeFile: { path: "Articles/B.md" } };
     const view = new KnowFlowSidebarView({ app }, { chatNotes, router: { getContext: () => context } });
     const elements = [];
-    view.containerEl = { children: [null, chatElement("div", {}, elements)] };
+    const root = chatElement("div", {}, elements);
+    let sidebarRebuilds = 0;
+    root.empty = () => { sidebarRebuilds += 1; };
+    view.containerEl = { children: [null, root] };
     view.renderArticleDetail = () => {};
     view.renderChatThread = () => {};
     view.finishAutoComposer = () => {};
@@ -304,14 +413,59 @@ function chatElement(tag = "div", props = {}, elements = []) {
     const saved = elements.find(({ props }) => props.cls === "kf-chat-history-item");
     saved.emit("click");
     assert.equal(view.chatController.activeThread.filePath, "Articles/B.md", "saved chats open from other articles");
+    const rebuildsBeforeFocus = sidebarRebuilds;
+    view.refreshWorkspaceContext();
+    view.refreshAfterNoteChange(context.activeFile);
+    assert.equal(sidebarRebuilds, rebuildsBeforeFocus, "focus changes and note saves must keep the active chat mounted");
     view.render();
     assert.equal(view.chatController.activeThread.filePath, "Articles/B.md", "ordinary rerenders keep the opened chat");
     context.activeFile = { path: "Articles/C.md" };
-    view.render();
+    view.refreshWorkspaceContext();
     assert.equal(view.chatController.activeThread, null, "navigating to another article still leaves the chat");
   } finally {
     globalThis.window = oldWindow;
   }
+}
+
+{
+  const file = { path: "Articles/Related.md", extension: "md", stat: { mtime: 1 } };
+  const context = { mode: "article-detail", activeFile: file, selectedPath: null };
+  const app = { vault: { getAbstractFileByPath: () => null }, metadataCache: { getFileCache: () => null } };
+  let related = [];
+  const view = new KnowFlowSidebarView({ app }, {
+    router: { getContext: () => context },
+    settings: { articlesFolder: "Articles" },
+    summaryNotes: { loadSummaryText: async () => null },
+    semanticIndex: {
+      getStats: () => ({ updatedAt: "index" }),
+      isReady: () => true,
+      isBuilding: () => false,
+      findRelated: async () => related
+    }
+  });
+  const root = chatElement();
+  const card = chatElement();
+  let cardUpdates = 0;
+  card.empty = () => { cardUpdates += 1; };
+  root.querySelector = (selector) => selector === ".kf-relevant-notes" ? card : null;
+  view.containerEl = { children: [null, root] };
+  view.renderedContextKey = `article-detail:${file.path}`;
+  view.renderedArticleMetadata = view.getArticleMetadataKey(undefined);
+  view.composerPreference = "closed";
+  view.render = () => assert.fail("a note save must not rebuild the article sidebar");
+  await view.loadRelatedNotes(file);
+  assert.equal(cardUpdates, 1);
+
+  file.stat.mtime += 1;
+  view.refreshAfterNoteChange(file);
+  await new Promise(setImmediate);
+  assert.equal(cardUpdates, 1, "unchanged related notes stay mounted while indexing and after it finishes");
+
+  related = [{ path: "Articles/New.md", title: "New" }];
+  file.stat.mtime += 1;
+  view.refreshAfterNoteChange(file);
+  await new Promise(setImmediate);
+  assert.equal(cardUpdates, 2, "changed related notes update only their own card");
 }
 
 {
@@ -357,8 +511,7 @@ function chatElement(tag = "div", props = {}, elements = []) {
     return controller.activeThread.messages.at(-1);
   };
   await ask("检查当前文章是否过时");
-  await ask("应用第 1 个");
-  const first = await ask("更新");
+  const first = await ask("应用第 1 个");
   assert.equal(answered, false);
   assert.deepEqual(writes, [[0]]);
   assert.match(first.content, /还有 1 项没写入/);
@@ -382,214 +535,101 @@ function chatElement(tag = "div", props = {}, elements = []) {
 }
 
 {
-  // Code-format preview: buttons, targeted writes, and "应用全部" reaching the right handler.
   const file = { path: "Articles/Code.md", basename: "Code", extension: "md" };
-  const fixture = (blocks) => [
-    "# 标题", "", "### 2.4.  exp", "",
-    ...blocks.flatMap((lines) => ["```python", ...lines, "```", ""]),
-    "## 3.  其他", "", "```python", "keep = 1", "```", ""
-  ].join("\n");
-  let body = fixture([["import os", "print(1)"]]);
+  const fence = String.fromCharCode(96).repeat(3);
+  const code = (text) => [fence + "python", text, fence].join("\n");
+  const first = "def greet(name):\n    print(nam)";
+  const second = "print( nam )";
+  const fixture = () => ["# 示例", "## 介绍", code(first), "## 用法", code(second), ""].join("\n\n");
+  let body = fixture();
+  let proposal = [];
   const calls = [];
-  const app = {
-    vault: {
-      getAbstractFileByPath: (path) => path === file.path ? file : null,
-      read: async () => body,
-      process: async (target, update) => {
-        assert.equal(target, file);
-        body = update(body);
-      }
+  const app = { vault: {
+    getAbstractFileByPath: (path) => path === file.path ? file : null,
+    read: async () => body,
+    process: async (target, update) => { assert.equal(target, file); body = update(body); }
+  } };
+  const plugin = { settings: {}, ai: {
+    classifyArticleEdit: async () => { assert.fail("explicit edits need no model classification"); },
+    proposeArticleEdits: async (instruction, _article, _reasoning, _reply, targets) => {
+      calls.push({ instruction, targets: targets.map(({ text }) => text) });
+      return { edits: proposal, truncated: false };
     }
-  };
-  const plugin = {
-    settings: {},
-    ai: {
-      confirmFormatting: async (batch, _instructions, scope) => {
-        calls.push({ ids: batch.map((candidate) => candidate.id), scope });
-        // Only a comment request may add comments; a pure format returns the code unchanged.
-        return batch.map((candidate) => ({ id: candidate.id, action: "reformat-code", language: "python", content: scope === "code-chat-comments" ? `# 说明\n${candidate.content}` : candidate.content }));
-      }
-    }
-  };
+  } };
   const controller = new ChatController(app, plugin, () => {});
-  const ask = async (question) => {
+  const ask = async (question, selection) => {
     await controller.submit(question, { mode: "article-detail", activeFile: file, selectedPath: null }, file, {
-      onStart() {}, onContent() {}, onReasoning() {}
+      onStart() {}, onContent() {}, onReasoning() {}, selection
     });
     return controller.activeThread.messages.at(-1);
   };
 
-  // An explicit format-and-comment request writes the targeted block immediately.
-  const single = await ask("格式化下2.4. exp下面的代码块，增加一些注释");
-  assert.deepEqual(calls.at(-1).ids, ["fence-1"]);
-  assert.equal(calls.at(-1).scope, "code-chat-comments");
-  assert.match(single.content, /已写入 1 个代码块/);
-  assert.deepEqual(controller.replyChoices(controller.activeThread, single), []);
-  assert.match(body, /```python\n# 说明\nimport os\nprint\(1\)\n```/);
-  assert.match(body, /```python\nkeep = 1\n```/, "blocks outside the named section are untouched");
+  const ambiguous = await ask("这段代码有 bug，帮我修复一下");
+  assert.match(ambiguous.content, /找到多个代码块/);
+  assert.equal(calls.length, 0);
+  const selected = { start: body.indexOf(code(first)), text: code(first) };
+  proposal = [{ op: "replace", anchor: first, text: "def greet(name):\n    # 使用参数\n    print(name)" }];
+  const repaired = await ask("把这段代码整理一下，顺便修复错误并加注释", selected);
+  assert.match(repaired.content, /已写入 1 处修改/);
+  assert.deepEqual(calls[0].targets, [first], "the model sees the selected raw code without its fence");
+  assert.ok(body.includes(code(proposal[0].text)));
+  assert.ok(body.endsWith(code(second) + "\n\n"));
 
-  // Two blocks in one section: buttons stay 更新 / 不用, and typing "应用第 2 个" writes only the second one.
-  body = fixture([["a = 1"], ["b = 2"]]);
+  body = ["## Setup", code("setup_one()"), code("setup_two()"), "## exp", code("exp_one()"), code("exp_two()")].join("\n\n");
   controller.activeThread = null;
-  const two = await ask("先预览，格式化 2.4. exp 章节的代码块");
-  assert.deepEqual(
-    controller.replyChoices(controller.activeThread, two).map((choice) => choice.reply),
-    ["更新", "不用"]
-  );
-  await ask("应用第 2 个");
-  assert.match(body, /```python\na = 1\n```/, "first block is not written");
-  assert.match(body, /```python\nb = 2\n```/);
+  proposal = [{ before: "exp_two()", after: "# 说明\nexp_two()" }];
+  assert.match((await ask("给 exp 里的第 2 个代码块加注释")).content, /已写入 1 处修改/);
+  assert.deepEqual(calls.at(-1).targets, ["exp_two()"]);
+  assert.ok(body.includes(code(proposal[0].after)));
+  assert.ok(body.includes(code("setup_two()")));
 
-  // "应用全部" must reach the code-format handler, not the freshness one that answers "没有可应用的审核".
-  body = fixture([["c = 3"], ["d = 4"]]);
+  body = fixture();
   controller.activeThread = null;
-  await ask("格式化 2.4. exp 章节的代码块，先给我看看");
-  const applied = await ask("应用全部");
-  assert.doesNotMatch(applied.content, /没有可应用/);
-  assert.match(body, /```python\nc = 3\n```/);
-  assert.match(body, /```python\nd = 4\n```/);
-  assert.deepEqual(controller.replyChoices(controller.activeThread, applied), [], "buttons close after a reply");
+  proposal = [{ before: second, after: "print(nam)" }];
+  const preview = await ask("先预览，格式化第 2 个代码块里的内容");
+  assert.deepEqual(calls.at(-1).targets, [second]);
+  assert.deepEqual(controller.replyChoices(controller.activeThread, preview).map(({ reply }) => reply), ["更新", "不用"]);
+  assert.equal(body, fixture());
+  body = "旁边新增的一段。\n\n" + body;
+  assert.match((await ask("应用全部")).content, /已写入 1 处修改/);
+  assert.ok(body.startsWith("旁边新增的一段。"));
+  assert.ok(body.includes(code(first)));
+  assert.ok(body.includes(code("print(nam)")));
 
-  // Structural failure: an empty reformat is not offered, and the note stays as it was.
-  body = fixture([["e = 5"]]);
+  body = fixture();
   controller.activeThread = null;
-  plugin.ai.confirmFormatting = async (batch) => batch.map((candidate) => ({ id: candidate.id, action: "reformat-code", language: "python", content: "" }));
-  const empty = await ask("格式化 2.4. exp 章节的代码块");
-  assert.match(empty.content, /未通过校验/);
-  assert.match(body, /```python\ne = 5\n```/);
+  const named = await ask("格式化第 2 节的代码块，先给我看看");
+  assert.match(named.content, /要把这次修改写回文章吗/);
+  assert.deepEqual(calls.at(-1).targets, [second]);
+  body = body.replace(code(second), code(second + "\nprint(42)"));
+  assert.doesNotMatch((await ask("更新")).content, /已写入/);
+  assert.ok(body.includes(code(second + "\nprint(42)")));
 
-  // Pure formatting may not change the code: a candidate that does is not offered, and the note stays.
-  body = fixture([["f = 6"]]);
+  const groupedSource = "first = 1\nlast = 2";
+  body = [code(groupedSource), code("other = 5")].join("\n\n");
   controller.activeThread = null;
-  plugin.ai.confirmFormatting = async (batch) => batch.map((candidate) => ({ id: candidate.id, action: "reformat-code", language: "python", content: candidate.content.replace("f = 6", "f = 7") }));
-  const changed = await ask("格式化 2.4. exp 章节的代码块");
-  assert.match(changed.content, /未通过校验/, "pure formatting that changes code is not offered");
-  assert.match(body, /```python\nf = 6\n```/);
+  proposal = [
+    { before: "first = 1", after: "first = 3" },
+    { before: "last = 2", after: "last = 4" },
+    { before: "other = 5", after: "other = 6" }
+  ];
+  const groupedPreview = await ask("先预览，格式化文章里的代码块");
+  assert.match(groupedPreview.content, /\*\*1\*\* · 同一范围内的 2 处修改/);
+  assert.match(groupedPreview.content, /first = 3/);
+  assert.match(groupedPreview.content, /last = 4/);
+  assert.match(groupedPreview.content, /\*\*2\*\* · 替换/);
+  assert.match((await ask("应用第 1 项")).content, /已写入 2 处修改/);
+  assert.ok(body.includes(code("first = 3\nlast = 4")));
+  assert.ok(body.includes(code("other = 5")));
+  assert.match((await ask("更新")).content, /已写入 1 处修改/);
+  assert.ok(body.includes(code("other = 6")));
 
-  // Pure formatting keeps the fence's own language even when the model proposes another one.
-  body = fixture([["g = 7"]]);
+  body = fixture();
   controller.activeThread = null;
-  plugin.ai.confirmFormatting = async (batch) => batch.map((candidate) => ({ id: candidate.id, action: "reformat-code", language: "text", content: candidate.content }));
-  await ask("格式化 2.4. exp 章节的代码块");
-  assert.match(body, /```python\ng = 7\n```/, "the fence language is kept by pure formatting");
-
-  // A comment request may not change code either.
-  body = fixture([["h = 8"]]);
-  controller.activeThread = null;
-  plugin.ai.confirmFormatting = async (batch) => batch.map((candidate) => ({ id: candidate.id, action: "reformat-code", language: "python", content: "# 说明\nh = 9" }));
-  const commentChanged = await ask("格式化下2.4. exp下面的代码块，增加一些注释");
-  assert.doesNotMatch(commentChanged.content, /要写回这个代码块吗/, "a comment request that changes code is not offered");
-  assert.match(body, /```python\nh = 8\n```/);
-}
-
-{
-  // The same restore result as clipping: a perl object becomes javascript, a typo is not "fixed",
-  // a failed batch leaves its block, and a note edited after the preview is not overwritten.
-  const file = { path: "Articles/Ts.md", basename: "Ts", extension: "md" };
-  const eslint = `"rules": {    "prettier/prettier": "error"  },  "overrides": [    {      // Tolerate warnings on legacy JavaScript files      "files": ["*.js"]    }  ]`;
-  const eslintRestored = [
-    `"rules": {`,
-    `  "prettier/prettier": "error"`,
-    `},`,
-    `"overrides": [`,
-    `  {`,
-    `    // Tolerate warnings on legacy JavaScript files`,
-    `    "files": ["*.js"]`,
-    `  }`,
-    `]`
-  ].join("\n");
-  const typed = "import { makeFeatures } = from './domain/features';import { userCollection } from './infrastructure/mongodb/UserCollection';import { ImageStorage } from './infrastructure/ImageStorage.js';";
-  const flat = "const value = {    ready: true,    name: \"demo\"  };";
-  const pretty = "const value = {\n  ready: true,\n  name: \"demo\"\n};";
-  const huge = `const blob = "${"a".repeat(8000)}";`;
-  let body = ["# 标题", "", "```perl", eslint, "```", "", "```typescript", typed, "```", "", "```javascript", "const ok = 1;", "```", ""].join("\n");
-  const app = {
-    vault: {
-      getAbstractFileByPath: (path) => path === file.path ? file : null,
-      read: async () => body,
-      process: async (target, update) => {
-        assert.equal(target, file);
-        body = update(body);
-      }
-    }
-  };
-  const plugin = {
-    settings: {},
-    ai: {
-      confirmFormatting: async (batch) => batch.map((candidate) => {
-        if (candidate.fenceLanguage === "perl") return { id: candidate.id, action: "reformat-code", language: "perl", content: eslintRestored };
-        if (candidate.content.includes("makeFeatures")) {
-          return { id: candidate.id, action: "reformat-code", language: "typescript", content: candidate.content.replaceAll("';import", "';\nimport") };
-        }
-        return { id: candidate.id, action: "keep" };
-      })
-    }
-  };
-  const controller = new ChatController(app, plugin, () => {});
-  const ask = async (question) => {
-    await controller.submit(question, { mode: "article-detail", activeFile: file, selectedPath: null }, file, {
-      onStart() {}, onContent() {}, onReasoning() {}
-    });
-    return controller.activeThread.messages.at(-1);
-  };
-  const preview = await ask("先预览，格式化文章里的代码");
-  assert.match(preview.content, /```javascript\n"rules":/);
-  assert.match(preview.content, /```typescript\nimport \{ makeFeatures \} = from/);
-  assert.doesNotMatch(preview.content, /const ok = 1/, "an unchanged ordinary block is not offered");
-  await ask("更新");
-  assert.match(body, /```javascript\n"rules": \{\n {2}"prettier\/prettier": "error"/);
-  assert.doesNotMatch(body, /```perl/);
-  assert.match(body, /= from '\.\/domain\/features'/);
-  assert.match(body, /```javascript\nconst ok = 1;/);
-
-  body = ["# 标题", "", "```perl", "SELECT id FROM events;", "```", ""].join("\n");
-  controller.activeThread = null;
-  plugin.ai.confirmFormatting = async (batch) => batch.map((candidate) => ({
-    id: candidate.id, action: "reformat-code", language: "sql", content: candidate.content
-  }));
-  const labelWrite = await ask("格式化文章里的代码");
-  assert.match(labelWrite.content, /已写入 1 个代码块/);
-  assert.match(body, /```sql\nSELECT id FROM events;/);
-
-  const scriptLine = '"scripts": {    "lint": "eslint .",    "lint:types": "tsc --noEmit --skipLibCheck"  },';
-  body = ["# 标题", "", "```javascript", scriptLine, "```", "", "图注。"].join("\n");
-  controller.activeThread = null;
-  let modelCalls = 0;
-  plugin.ai.confirmFormatting = async () => { modelCalls += 1; return []; };
-  const localWrite = await ask("格式化文章里的代码");
-  assert.match(localWrite.content, /已写入 1 个代码块/);
-  assert.equal(modelCalls, 0);
-  assert.match(body, /"scripts": \{\n {2}"lint": "eslint \.",\n {2}"lint:types": "tsc --noEmit --skipLibCheck"\n\},\n```\n\n图注。/);
-
-  body = ["# 标题", "", "```javascript", huge, "```", "", "```javascript", flat, "```", ""].join("\n");
-  controller.activeThread = null;
-  plugin.ai.confirmFormatting = async (batch) => {
-    if (batch.some((candidate) => candidate.content.includes("blob"))) throw new Error("batch failed");
-    return batch.map((candidate) => ({ id: candidate.id, action: "reformat-code", language: "javascript", content: pretty }));
-  };
-  const partial = await ask("格式化文章里的代码");
-  assert.match(partial.content, /已写入 1 个代码块/);
-  assert.match(partial.content, /1 个代码块的检查没有完成/);
-  assert.doesNotMatch(partial.content, /blob/);
-  assert.match(body, /const blob = "/, "the failed batch keeps its original block");
-  assert.match(body, /ready: true/);
-
-  body = ["# 标题", "", "```javascript", flat, "```", ""].join("\n");
-  controller.activeThread = null;
-  plugin.ai.confirmFormatting = async (batch) => batch.map((candidate) => ({ id: candidate.id, action: "reformat-code", language: "javascript", content: pretty }));
-  await ask("格式化文章里的代码，先给我看看");
-  body = `${body}\n旁边写了一句。\n`;
-  const stale = await ask("更新");
-  assert.match(stale.content, /写入前被修改/);
-  assert.match(body, /旁边写了一句/);
-  assert.match(body, /const value = \{ {4}ready: true/, "the old preview is not written over the edited note");
-
-  body = ["# 标题", "", "```javascript", flat, "```", ""].join("\n");
-  controller.activeThread = null;
-  plugin.ai.confirmFormatting = async () => { throw new Error("batch failed"); };
-  const failed = await ask("格式化文章里的代码");
-  assert.match(failed.content, /没有完成/);
-  assert.match(body, /const value = \{ {4}ready: true/);
+  proposal = [{ before: second, after: fence + "\n正文" }];
+  const unsafe = await ask("修改第 2 个代码块");
+  assert.match(unsafe.content, /破坏代码围栏/);
+  assert.equal(body, fixture());
 }
 
 {
@@ -867,6 +907,17 @@ function chatElement(tag = "div", props = {}, elements = []) {
   assert.match(rest.content, /已写入 1 处修改/);
   assert.match(body, /乙句改。/);
   assert.deepEqual(controller.replyChoices(controller.activeThread, rest), []);
+
+  body = "1. 甲项。\n2. 乙项。\n";
+  controller.activeThread = null;
+  plugin.ai.proposeArticleEdits = async (instruction) => {
+    assert.equal(instruction, "修改第 2 项");
+    return { edits: [{ before: "乙项。", after: "乙项已修改。" }], truncated: false };
+  };
+  const numberedEdit = await ask("修改第 2 项");
+  assert.equal(numberedEdit.kind, "article-edit");
+  assert.match(numberedEdit.content, /已写入 1 处修改/);
+  assert.equal(body, "1. 甲项。\n2. 乙项已修改。\n");
 }
 
 await rm(tempDir, { recursive: true, force: true });

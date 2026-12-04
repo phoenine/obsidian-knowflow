@@ -96,11 +96,7 @@ export function applyFormattingEdits(
   content: string,
   candidates: FormattingCandidate[],
   decisions: FormattingDecision[],
-  /**
-   * `trustReformat`: the caller has already validated these bodies against this
-   * snapshot. Recheck the fence and source position without reparsing the code.
-   */
-  options: { trustReformat?: boolean } = {}
+  options: { allowCodeCorrections?: boolean } = {}
 ): { content: string; applied: number; rejectedReformats: number; reformats: Map<string, RestoredCode> } {
   const lines = content.split("\n");
   let rejectedReformats = 0;
@@ -132,12 +128,9 @@ export function applyFormattingEdits(
       }
 
       if (decision.action === "reformat-code") {
-        // Only blocks the program flagged as collapsed may be rewritten. The prompt says so, but the
-        // model is not trusted to follow it: a normal block must never be rewritten.
+        // Only allow replacements for blocks marked for reformatting.
         if (!candidate.needsReformat) continue;
-        const restored = options.trustReformat
-          ? trustedReformat(candidate, decision)
-          : assessCodeRestore(candidate, decision);
+        const restored = assessCodeRestore(candidate, decision, options.allowCodeCorrections);
         if (!restored.ok) {
           rejectedReformats += 1;
           continue;
@@ -242,12 +235,7 @@ function normalizeLanguage(value: string | undefined): string {
   return /^[a-z0-9_+-]{1,24}$/.test(language) ? language : "";
 }
 
-function resolveFenceLanguage(value: string | undefined, candidate: FormattingCandidate): string {
-  if (preferTextLanguage(candidate.content)) return "text";
-  return normalizeLanguage(value) || normalizeLanguage(candidate.fenceLanguage) || "text";
-}
-
-/** Check the content of a reformat before showing it for confirmation in chat. */
+/** Check content preservation for a layout-only reformat. */
 export function isSafeCodeReformat(candidate: FormattingCandidate, formatted: string): boolean {
   const source = trimCodeFenceBody(candidate.content);
   if (source === formatted) return true;
@@ -263,29 +251,17 @@ export type CodeRestore =
   | ({ ok: true } & RestoredCode)
   | { ok: false; reason: "empty" | "fence" | "tokens" | "break" | "layout" };
 
-/**
- * Clipping and chat share the same checks for code characters and fence boundaries.
- * Layout changes also need a check specific to the language. A verified label change
- * can be applied on its own, even when the language has no body layout check.
- */
-export function assessCodeRestore(candidate: FormattingCandidate, decision: FormattingDecision): CodeRestore {
+/** Layout-only changes also need a check specific to the language. */
+export function assessCodeRestore(candidate: FormattingCandidate, decision: FormattingDecision, allowCodeCorrections = false): CodeRestore {
   const body = typeof decision.content === "string" ? trimCodeFenceBody(decision.content) : "";
   if (!body) return { ok: false, reason: "empty" };
   if (/```/.test(body)) return { ok: false, reason: "fence" };
-  if (!isSafeCodeReformat(candidate, body)) return { ok: false, reason: "tokens" };
-  if (introducesRestrictedBreak(candidate.content, body)) return { ok: false, reason: "break" };
   const language = restoredLanguage(candidate.content, normalizeLanguage(candidate.fenceLanguage), normalizeLanguage(decision.language));
-  if (!preservesCodeLayout(trimCodeFenceBody(candidate.content), body, language)) return { ok: false, reason: "layout" };
-  return { ok: true, body, language };
-}
-
-/** Reuse layout checks already performed on this snapshot, or apply a comment-only result. */
-function trustedReformat(candidate: FormattingCandidate, decision: FormattingDecision): CodeRestore {
-  const body = typeof decision.content === "string" ? trimCodeFenceBody(decision.content) : "";
-  const language = resolveFenceLanguage(decision.language, candidate);
-  if (!language || !body) return { ok: false, reason: "empty" };
-  if (/```/.test(body)) return { ok: false, reason: "fence" };
-  if (introducesRestrictedBreak(candidate.content, body)) return { ok: false, reason: "break" };
+  if (!allowCodeCorrections) {
+    if (!isSafeCodeReformat(candidate, body)) return { ok: false, reason: "tokens" };
+    if (introducesRestrictedBreak(candidate.content, body)) return { ok: false, reason: "break" };
+    if (!preservesCodeLayout(trimCodeFenceBody(candidate.content), body, language)) return { ok: false, reason: "layout" };
+  }
   return { ok: true, body, language };
 }
 
@@ -398,12 +374,6 @@ export function introducesRestrictedBreak(source: string, formatted: string): bo
     const text = line.trim();
     return index < lines.length - 1 && RESTRICTED_LINE_END.test(text) && !original.has(text);
   });
-}
-
-/** Comment-only change check: the code must be the same once `//` and `# ` comments are ignored. */
-export function sameCodeIgnoringComments(source: string, formatted: string): boolean {
-  const strip = (text: string) => trimCodeFenceBody(text).split("\n").map(codePart).join("\n");
-  return sameCodeTokens(strip(source), strip(formatted));
 }
 
 export function sameCodeTokens(source: string, formatted: string): boolean {

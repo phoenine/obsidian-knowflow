@@ -262,6 +262,49 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
 }
 
 {
+  const python = 'def greet(name):    """准备问候语。"""    return f"Hello, {nam}!"';
+  const corrected = ['def greet(name):', '    """向读者问好。"""', '    return f"Hello, {name}!"'].join("\n");
+  const malformed = 'def farewell(name):    """准备告别语。"""    return f"Goodbye, {name}!"';
+  const intact = "def add(a, b):\n    return a + b";
+  const fence = (code) => `\`\`\`python\n${code}\n\`\`\``;
+  const body = ["这篇笔记包含示例代码，整理时要恢复被压在同一行的 Python 语句。", ...[python, malformed, intact].map(fence)].join("\n\n");
+  let written;
+  const progress = [];
+  const previousWindow = globalThis.window;
+  globalThis.window = { moment: () => ({ format: () => "2026-10-22" }) };
+  try {
+    const app = { vault: {
+      read: async () => body,
+      getAbstractFileByPath: () => null,
+      process: async (_file, transform) => { written = transform(body); },
+      adapter: { exists: async () => false }
+    } };
+    const ai = {
+      confirmFormatting: async (batch) => {
+        assert.ok(batch.every((candidate) => candidate.needsReformat && candidate.content !== intact));
+        return batch.map(({ id, content }) => ({
+          id, action: "reformat-code", language: "python", content: content === python ? corrected : fence(corrected)
+        }));
+      },
+      translateEnglishParagraphs: async () => []
+    };
+    const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
+      recordPipelineSuccess: async () => {},
+      setPipelineStatus: async (status) => { assert.fail(status.error); }
+    }, ai, { runExclusive: async (_path, operation) => operation() });
+    await pipeline.process({ path: "Clippings/Python.md", basename: "Python" }, (...event) => progress.push(event));
+    assert.ok(written.includes(fence(corrected)), "clipping applies a model correction to the code and its docstring");
+    assert.ok(written.includes(fence(malformed)), "an answer containing a nested fence leaves the original block in place");
+    assert.ok(written.includes(fence(intact)), "the intact block is preserved");
+    const code = progress.find(([step, status]) => step === "格式化代码块" && status === "completed");
+    assert.match(code[2], /还有 1 个代码块疑似未恢复排版/);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+}
+
+{
   const titles = ["甲标题", "乙标题", "丙标题", "丁标题", "戊标题"];
   const blocks = titles.map((_title, index) => ["apiVersion: v1", "kind: Pod", "metadata:", `  name: pod-${index}`].join("\n"));
   const body = [

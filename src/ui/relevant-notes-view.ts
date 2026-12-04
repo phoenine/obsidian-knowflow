@@ -17,8 +17,13 @@ export interface RelevantNotesCardProps {
 }
 
 /** Renders related-note discovery with explicit index and failure states. */
-export function renderRelevantNotesCard(content: HTMLElement, props: RelevantNotesCardProps): void {
-  const card = section(content, "kf-relevant-notes");
+export function renderRelevantNotesCard(content: HTMLElement, props: RelevantNotesCardProps, card = section(content, "kf-relevant-notes")): void {
+  const key = JSON.stringify([
+    props.notes, props.loading && !props.notes.length, props.error, props.indexReady, props.indexBuilding, props.indexScope
+  ]);
+  if (card.dataset.kfRelatedNotes === key) return;
+  card.dataset.kfRelatedNotes = key;
+  card.empty();
   const indexAction = props.indexReady ? t("rebuildSummaryIndex") : t("buildSummaryIndex");
   cardHeader(card, "git-fork", t("relevantNotes"), (header) => {
     const rebuild = iconButton(

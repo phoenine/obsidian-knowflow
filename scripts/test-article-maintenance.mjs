@@ -878,6 +878,12 @@ assert.match(retiredText, /\*\*已删除\*\*/);
     assert.deepEqual(bodies[0].response_format, { type: "json_object" });
     assert.equal(bodies[0].stream, true);
     assert.deepEqual(valid.edits, [{ op: "replace", anchor: "旧句。", text: "新句。" }]);
+    const selectedBody = "    first = 1\n\n\n    last = 2";
+    const selectedNote = ["开头。", "", "```python", selectedBody, "```", "", "下一段。"].join("\n");
+    await editing.proposeArticleEdits("格式化这段代码", selectedNote, () => {});
+    assert.equal(JSON.parse(bodies.at(-1).messages.at(-1).content).article, selectedNote);
+    await editing.proposeArticleEdits("格式化这段代码", selectedNote, () => {}, undefined, [{ text: selectedBody }]);
+    assert.equal(JSON.parse(bodies.at(-1).messages.at(-1).content).article, selectedBody);
     const code = "```c\nstruct vb2_queue { int type; };\n```";
     const codeEdits = [
       { op: "replace", anchor: "结构体。", text: code },
@@ -946,13 +952,8 @@ assert.match(retiredText, /\*\*已删除\*\*/);
   await formatting.confirmFormatting([candidate], "剪藏整理规则");
   assert.ok(!seen[0].includes("标题结构与图注"), "headings are judged by their own request, not by code confirmation");
   assert.ok(seen[0].includes("只有确认是网页行号时才去掉行首数字"), "clipping formatting must embed the code rules");
-  await formatting.confirmFormatting([candidate], "", "code-chat");
-  assert.ok(seen[1].includes("只允许返回 keep 或 reformat-code"), "chat formatting must be limited to reformat-code");
-  assert.ok(seen[1].includes("只有确认是网页行号时才去掉行首数字"), "chat formatting still follows the code rules");
-  await formatting.confirmFormatting([candidate], "", "code-chat-comments");
-  assert.match(seen[2], /允许在代码行上方或行尾新增简短的中文注释/);
-  assert.match(seen[2], /保留已有注释和所有原有代码/);
-  assert.doesNotMatch(seen[2], /不要改动任何字符|只修改布局所需的空白|以参考为准/);
+  assert.match(seen[0], /可一并修正明显错误，也可按上下文调整 Python 三引号字符串/);
+
 }
 
 {

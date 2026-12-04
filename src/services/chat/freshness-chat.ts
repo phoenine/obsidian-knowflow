@@ -5,8 +5,10 @@ export type FreshnessRequest =
   | { kind: "check" | "check-and-update" | "classify" }
   | { kind: "apply"; numbers: number[] | "all"; label?: string };
 
-const REVISION_NUMBER = /^[一二三四五六七八九十]$/;
-const CHINESE_NUMBERS = "零一二三四五六七八九十";
+const REVISION_NUMBER = "\\d+|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九]";
+const CHINESE_NUMBERS = "零一二三四五六七八九";
+const POINTED_REVISION = new RegExp(`^(?:应用|采纳|更新|apply|update)\\s*[:：]\\s*(${REVISION_NUMBER})(?:\\s*[·•]\\s*(.+))?$`, "i");
+const LISTED_REVISION = new RegExp(`^\\s*第?\\s*(${REVISION_NUMBER})\\s*[条项个]?\\s*$`);
 
 /** Only a direct request from the user can authorize a write. */
 export function parseFreshnessRequest(question: string): FreshnessRequest | null {
@@ -17,19 +19,18 @@ export function parseFreshnessRequest(question: string): FreshnessRequest | null
   if (/^(?:(?:应用|采纳)(?:全部|所有|这些)(?:修订|更新|修改)?|全部应用|apply all(?: (?:revisions|changes))?)$/i.test(text)) {
     return { kind: "apply", numbers: "all" };
   }
-  const pointed = /^(?:应用|采纳|apply)\s*[:：]\s*(\d{1,2}|[一二三四五六七八九十])(?:\s*[·•]\s*(.+))?$/i.exec(text);
+  const pointed = POINTED_REVISION.exec(text);
   if (pointed) {
-    const number = REVISION_NUMBER.test(pointed[1]) ? CHINESE_NUMBERS.indexOf(pointed[1]) : Number(pointed[1]);
-    return { kind: "apply", numbers: [number], label: pointed[2]?.trim() };
+    return { kind: "apply", numbers: [revisionNumber(pointed[1])], label: pointed[2]?.trim() };
   }
-  const list = /^(?:应用|采纳)\s*(.+)$/.exec(text)?.[1];
-  const englishItem = /^apply(?:\s+(?:revision|change|item))?\s+(\d{1,2})$/i.exec(text);
+  const list = /^(?:只(?:要|想)?\s*)?(?:应用|采纳|更新|修改|改)\s*(.+)$/.exec(text)?.[1];
+  const englishItem = /^(?:only\s+)?(?:apply|update)(?:\s+(?:revision|change|item))?\s+(\d+)$/i.exec(text);
   if (englishItem) return { kind: "apply", numbers: [Number(englishItem[1])] };
   if (list && /^第/.test(list)) {
     const items = list.replace(/(?:修订|更新|修改)$/, "").split(/[、,，和及与]/);
-    const values = items.map((item) => /^\s*第?\s*(\d{1,2}|[一二三四五六七八九十])\s*[条项个]?\s*$/.exec(item)?.[1]);
+    const values = items.map((item) => LISTED_REVISION.exec(item)?.[1]);
     if (values.every((value): value is string => value !== undefined)) {
-      return { kind: "apply", numbers: values.map((value) => REVISION_NUMBER.test(value) ? CHINESE_NUMBERS.indexOf(value) : Number(value)) };
+      return { kind: "apply", numbers: values.map(revisionNumber) };
     }
   }
   if (/^(?:检查(?:一下)?(?:当前文章|这篇文章|本文)(?:是否|有没有|有无)过时[？?]?|检查(?:这篇|当前)?文章时效[？?]?|check (?:whether|if) (?:this|the current) (?:article|note) is outdated\??)$/i.test(text)) {
@@ -39,6 +40,13 @@ export function parseFreshnessRequest(question: string): FreshnessRequest | null
     return { kind: "classify" };
   }
   return null;
+}
+
+function revisionNumber(value: string): number {
+  if (/^\d+$/.test(value)) return Number(value);
+  if (!value.includes("十")) return CHINESE_NUMBERS.indexOf(value);
+  const [tens, ones] = value.split("十");
+  return CHINESE_NUMBERS.indexOf(tens || "一") * 10 + CHINESE_NUMBERS.indexOf(ones || "零");
 }
 
 /** The quoted action and status must belong to the numbered suggestion. */

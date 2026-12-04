@@ -1,7 +1,7 @@
 import { setIcon } from "obsidian";
 import type { ChatThread } from "../types";
 import { t } from "../i18n";
-import { attachPressFeedback, setStyles, text } from "./dom";
+import { bindButtonAction, setStyles, text } from "./dom";
 
 interface ChatHistoryViewProps {
   threads: ChatThread[];
@@ -103,12 +103,7 @@ export function renderChatHistoryPopover(root: HTMLElement, props: ChatHistoryVi
         textOverflow: "ellipsis",
         whiteSpace: "nowrap"
       });
-      card.tabIndex = 0;
-      card.addEventListener("click", () => props.onOpen(thread));
-      card.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") props.onOpen(thread);
-      });
-      attachPressFeedback(card as unknown as HTMLButtonElement);
+      bindButtonAction(card, () => props.onOpen(thread));
     }
   };
   search.addEventListener("input", () => renderList(search.value));

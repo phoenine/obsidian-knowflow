@@ -1,6 +1,6 @@
 import { setIcon } from "obsidian";
 import { t } from "../i18n";
-import { attachPressFeedback, button, iconButton, iconSpan, row, setStyles } from "./dom";
+import { button, iconButton, iconSpan, row, setStyles } from "./dom";
 
 interface ChatComposerProps {
   contextLabel: string;
@@ -263,7 +263,6 @@ export function renderChatComposer(root: HTMLElement, props: ChatComposerProps):
   setStyles(sendIcon, { display: "inline-flex" });
   send.disabled = props.sending;
   if (props.sending) setStyles(send, { cursor: "default", opacity: "0.55" });
-  attachPressFeedback(send);
   send.addEventListener("click", () => {
     if (!props.sending) props.onSubmit(input.value.trim());
   });

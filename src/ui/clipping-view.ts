@@ -2,7 +2,7 @@ import { setIcon } from "obsidian";
 import { ARTICLE_CATEGORIES } from "../services/clipping/clipping-pipeline";
 import type { NoteSummary, PipelineStatus, PipelineUiState } from "../types";
 import { t } from "../i18n";
-import { applyActionLayout, applyMetricsLayout, attachPressFeedback, button, cardHeader, iconSpan, metric, row, section, setStyles, text } from "./dom";
+import { applyActionLayout, applyMetricsLayout, button, cardHeader, iconSpan, metric, row, section, setStyles, text } from "./dom";
 import { renderBrandShell } from "./shell";
 import { renderRelevantNotesCard, type RelevantNotesCardProps } from "./relevant-notes-view";
 
@@ -53,15 +53,15 @@ export function renderClippingView(root: HTMLElement, props: ClippingViewProps):
   renderRelevantNotesCard(content, props);
 }
 
-export function renderSummaryCard(content: HTMLElement, props: SummaryCardProps): void {
-  const summary = section(content, "kf-summary");
+export function renderSummaryCard(content: HTMLElement, props: SummaryCardProps, summary = section(content, "kf-summary")): void {
+  summary.empty();
   // A fixed minimum replaces the flex item's content-based minimum, so a long
   // stream would paint past the border. Keep the reserved height, but never
   // shrink the card below the text it already has.
   setStyles(summary, {
     flexShrink: "0",
     minWidth: "0",
-    ...(props.summaryPending ? { minHeight: "400px" } : {})
+    minHeight: props.summaryPending ? "400px" : ""
   });
   let refreshButton!: HTMLButtonElement;
   cardHeader(summary, "sparkles", t("aiSummary"), (header) => {
@@ -346,7 +346,6 @@ function headerIconButton(parent: HTMLElement, label: string, icon: string, onCl
     width: "28px"
   });
   setIcon(button, icon);
-  attachPressFeedback(button);
   button.addEventListener("click", onClick);
   return button;
 }
@@ -364,11 +363,9 @@ function unborderedIconButton(parent: HTMLElement, label: string, icon: string, 
     height: "26px",
     justifyContent: "center",
     padding: "0",
-    transition: "filter 120ms ease, opacity 120ms ease, transform 120ms ease",
     width: "26px"
   });
   setIcon(button, icon);
-  attachPressFeedback(button);
   button.addEventListener("click", onClick);
   return button;
 }

@@ -45,7 +45,9 @@ function createVault(initialData, secrets = new Map()) {
         manifest: { id: "knowflow" },
         loadData: async () => structuredClone(data),
         saveData: async (value) => { data = structuredClone(value); saves += 1; },
-        registerView() {}, addRibbonIcon() {}, addCommand() {}, registerEvent() {}, addSettingTab() {}
+        registerView() {},
+        addRibbonIcon: () => ({ classList: { add() {}, remove() {} }, addEventListener() {}, removeEventListener() {} }),
+        addCommand() {}, register() {}, registerEvent() {}, addSettingTab() {}
       });
     }
   };

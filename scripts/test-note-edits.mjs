@@ -145,6 +145,44 @@ assert.equal(paragraphOf("历史文本包含 v100。", "v10"), null);
 assert.equal(prepareChatEdits("甲。\n", Array.from({ length: 9 }, (_, index) => ({ op: "replace", anchor: "甲。", text: `乙${index}。` }))).items.length, 8);
 
 {
+  const marker = String.fromCharCode(96);
+  const fence = marker.repeat(3);
+  for (const newline of ["\n", "\r\n"]) {
+    const note = ["开头。", "", fence + "python", marker + "~", fence, "", "独立段落。"].join(newline);
+    const proposals = [
+      { op: "replace", anchor: marker, text: marker.repeat(2) },
+      { op: "replace", anchor: "~", text: marker }
+    ];
+    const normalized = note.replace(/\r\n/g, "\n");
+    const target = { start: normalized.indexOf(marker + "~"), text: marker + "~", codeBlock: true };
+    const edits = prepareChatEdits(note, proposals, [target]);
+    assert.equal(edits.items.length, 2);
+    for (const index of [0, 1]) assert.deepEqual(commitNoteEdits(note, edits.items, new Set([index])).written, [index]);
+    const separate = prepareChatEdits(note, [{ op: "replace", anchor: "独立段落。", text: "另一段。" }]);
+    const items = [...edits.items, ...separate.items];
+    const combined = commitNoteEdits(note, items, selected(items));
+    assert.deepEqual(combined.written, [2]);
+    assert.deepEqual(combined.skipped, [{ index: 0, reason: "protected" }, { index: 1, reason: "protected" }]);
+    assert.equal(combined.content, note.replace("独立段落。", "另一段。"));
+
+    const newCode = ["开头。", "", fence + "text", "新代码。", fence].join("\n");
+    const insertion = prepareChatEdits(note, [{ op: "replace", anchor: "开头。", text: newCode }]);
+    assert.deepEqual(commitNoteEdits(note, insertion.items, selected(insertion.items)).written, [0]);
+  }
+}
+
+{
+  const note = "甲乙丙。";
+  const grouped = [{ edits: [
+    { op: "replace", anchor: "甲乙", text: "甲" },
+    { op: "replace", anchor: "乙丙", text: "丙" }
+  ] }];
+  assert.deepEqual(commitNoteEdits(note, grouped, new Set([0])), {
+    content: note, written: [], skipped: [{ index: 0, reason: "conflict" }]
+  });
+}
+
+{
   const insert = { op: "insert", anchor: "原段落。", at: "after", text: "新段落。" };
   const heading = "## 介绍\r\n原段落。\r\n";
   const headingEdit = prepareChatEdits(heading, [{ ...insert, anchor: "## 介绍" }]);

@@ -146,11 +146,9 @@ export function iconButton(parent: HTMLElement, label: string, icon: string, onC
     height: "28px",
     justifyContent: "center",
     padding: "0",
-    transition: "filter 120ms ease, opacity 120ms ease, transform 120ms ease",
     width: "28px"
   });
   setIcon(button, icon);
-  attachPressFeedback(button);
   button.addEventListener("click", onClick);
   return button;
 }
@@ -174,10 +172,8 @@ export function button(parent: HTMLElement, label: string, onClick: () => void, 
     overflowWrap: "anywhere",
     padding: "7px 10px",
     textAlign: "center",
-    whiteSpace: "normal",
-    transition: "filter 120ms ease, opacity 120ms ease, transform 120ms ease"
+    whiteSpace: "normal"
   });
-  attachPressFeedback(el);
   el.addEventListener("click", onClick);
   return el;
 }
@@ -191,17 +187,7 @@ export function metric(parent: HTMLElement, label: string, value: string, onClic
     minWidth: "0",
     padding: "8px 9px"
   });
-  if (onClick) {
-    el.setAttribute("role", "button");
-    el.tabIndex = 0;
-    el.addEventListener("click", onClick);
-    el.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        onClick();
-      }
-    });
-  }
+  if (onClick) bindButtonAction(el, onClick);
   setStyles(el.createDiv({ text: label, cls: "kf-metric-label" }), {
     color: "var(--text-muted)",
     fontSize: "10.5px",
@@ -255,32 +241,41 @@ function pad(value: number): string {
   return value.toString().padStart(2, "0");
 }
 
-export function attachPressFeedback(button: HTMLButtonElement): void {
-  button.addEventListener("pointerdown", () => {
-    if (button.disabled) return;
-    setStyles(button, {
-      filter: "brightness(0.96)",
-      transform: "scale(0.985)"
-    });
+export function bindButtonAction(element: HTMLElement, onClick: () => void): void {
+  element.setAttribute("role", "button");
+  element.tabIndex = 0;
+  element.addEventListener("click", onClick);
+  element.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    if (!event.repeat) element.click();
   });
-  const reset = () => {
-    if (button.disabled) return;
-    setStyles(button, {
-      filter: "none",
-      transform: "scale(1)"
-    });
-  };
-  button.addEventListener("pointerup", reset);
-  button.addEventListener("pointerleave", reset);
-  button.addEventListener("click", () => {
-    if (button.disabled) return;
-    button.animate(
-      [
-        { transform: "scale(0.985)", filter: "brightness(0.96)" },
-        { transform: "scale(1.01)", filter: "brightness(1.04)" },
-        { transform: "scale(1)", filter: "brightness(1)" }
-      ],
-      { duration: 140, easing: "ease-out" }
-    );
-  });
+}
+
+const PRESS_CONTROL = 'button, [role="button"], [role="switch"], summary, .clickable-icon, .modal-close-button, .kf-pressable';
+const PRESS_DISABLED = ':disabled, [aria-disabled="true"], .is-disabled';
+
+export function enableButtonFeedback(root: HTMLElement): void {
+  root.classList.add("kf-press-scope");
+  root.addEventListener("click", playButtonFeedback, true);
+}
+
+export function disableButtonFeedback(root: HTMLElement): void {
+  root.removeEventListener("click", playButtonFeedback, true);
+  root.classList.remove("kf-press-scope");
+}
+
+function playButtonFeedback(this: HTMLElement, event: MouseEvent): void {
+  const target = event.target as Element | null;
+  const control = target?.closest?.<HTMLElement>(PRESS_CONTROL);
+  if (!control || !this.contains(control) || control.closest(PRESS_DISABLED) || typeof control.animate !== "function") return;
+
+  const reducedMotion = control.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const pressed: Keyframe = { filter: "brightness(0.86) opacity(0.8)" };
+  const rest: Keyframe = { filter: "brightness(1) opacity(1)" };
+  if (!reducedMotion) {
+    pressed.scale = "0.96";
+    rest.scale = "1";
+  }
+  control.animate([pressed, { ...pressed, offset: 0.24 }, rest], { duration: 180, easing: "ease-out" });
 }

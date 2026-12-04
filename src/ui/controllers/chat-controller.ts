@@ -4,11 +4,10 @@ import type KnowFlowPlugin from "../../main";
 import type { ChatMessage, ChatThread, ChatUsage, ViewContext } from "../../types";
 import { prepareArticleForAi } from "../../services/clipping/managed-content";
 import { freshnessSelectionMatches, parseArticleUpdateReply, parseFreshnessRequest, renderFreshnessApplied, renderFreshnessCommit, renderFreshnessReview } from "../../services/chat/freshness-chat";
-import { locateCodeBlocks, parseCodeFormatApply, parseCodeFormatRequest, renderCodeFormatReview } from "../../services/chat/code-format-chat";
-import { articleEditInstruction, articleEditPreviewRequest, chatEdits, isArticleEditQuestion, isArticleEditRequest, isEditOfferAccepted, renderArticleEditResult, renderArticleEditReview } from "../../services/chat/article-edit-chat";
-import { commitNoteEdits, type EditItem } from "../../services/core/note-edits";
+import { parseCodeFormatApply } from "../../services/chat/code-format-chat";
+import { articleEditPreviewRequest, articleEditTargets, chatEdits, groupArticleEditPreview, isArticleEditQuestion, isArticleEditRequest, isEditOfferAccepted, renderArticleEditResult, renderArticleEditReview } from "../../services/chat/article-edit-chat";
+import { commitNoteEdits, type EditItem, type NoteEditTarget } from "../../services/core/note-edits";
 import type { FreshnessReview } from "../../services/learning/article-freshness";
-import { applyFormattingEdits, batchFormattingCandidates, planCodeFormatting, sameCodeIgnoringComments, type FormattingCandidate, type FormattingDecision } from "../../services/clipping/formatting-candidates";
 import { resolveDeepSeekSearchKey } from "../../services/search/public-evidence";
 import { t } from "../../i18n";
 
@@ -16,17 +15,7 @@ interface PendingFreshnessReview {
   file: TFile;
   review: FreshnessReview;
   messageId: string;
-  selected: number[];
-}
-
-interface PendingCodeFormat {
-  file: TFile;
-  /** Note text when the preview was built. The write is refused if it changed. */
-  snapshot: string;
-  candidates: FormattingCandidate[];
-  items: Array<{ decision: FormattingDecision; section: string; language: string; content: string }>;
-  warnings: string[];
-  messageId: string;
+  awaitingValidNumber?: true;
 }
 
 interface PendingArticleEdit {
@@ -38,7 +27,6 @@ interface PendingArticleEdit {
 export class ChatController {
   activeThread: ChatThread | null = null;
   private pendingFreshness = new WeakMap<ChatThread, PendingFreshnessReview>();
-  private pendingCodeFormat = new WeakMap<ChatThread, PendingCodeFormat>();
   private pendingArticleEdit = new WeakMap<ChatThread, PendingArticleEdit>();
   /** An answer that ends by asking whether to put it into the article. */
   private pendingEditOffer = new WeakMap<ChatThread, string>();
@@ -70,6 +58,7 @@ export class ChatController {
       useVaultSearch?: boolean;
       contextPaths?: string[];
       replay?: boolean;
+      selection?: NoteEditTarget;
     }
   ): Promise<void> {
     if (!question) {
@@ -96,11 +85,10 @@ export class ChatController {
         : (await this.handleFreshness(question, thread, file, assistantMessage, refreshMessage, (delta) => {
           appendReasoning(assistantMessage, delta);
           if (this.activeThread === thread) handlers.onReasoning(assistantMessage);
-        })) ?? await this.handleCodeFormat(question, thread, file, assistantMessage, refreshMessage)
-          ?? await this.handleArticleEdit(question, thread, file, assistantMessage, refreshMessage, (delta) => {
+        })) ?? await this.handleArticleEdit(question, thread, file, assistantMessage, refreshMessage, (delta) => {
             appendReasoning(assistantMessage, delta);
             if (this.activeThread === thread) handlers.onReasoning(assistantMessage);
-          });
+          }, handlers.selection);
       if (result !== null) {
         assistantMessage.content = result;
       } else {
@@ -208,9 +196,9 @@ export class ChatController {
       && thread.messages.at(-3)?.id === previous.messageId ? previous : undefined;
     if (previous && !pending) this.pendingFreshness.delete(thread);
     const reply = pending ? parseArticleUpdateReply(question) : null;
-    // "应用全部" / "应用第 1 个" may be meant for a code-format or article-edit preview.
-    // Let that handler take it before this one marks the message as an article-freshness message.
-    if (request?.kind === "apply" && !pending && (this.codeFormatReviewIsCurrent(thread, file) || this.articleEditReviewIsCurrent(thread, file))) return null;
+    // A numbered reply can target a different preview or directly edit a numbered passage.
+    if (request?.kind === "apply" && !pending && (this.articleEditReviewIsCurrent(thread, file)
+      || isArticleEditRequest(question))) return null;
     if ((!request && !reply) || request?.kind === "classify") {
       if (pending) this.pendingFreshness.delete(thread);
       if (!request || !file || isArticleEditRequest(question) || !await this.plugin.ai.isFreshnessRequest(question)) return null;
@@ -229,11 +217,11 @@ export class ChatController {
       return t("freshnessUnchanged");
     }
     if (reply === "accept" && pending) {
-      if (!pending.selected.length) {
+      if (pending.awaitingValidNumber) {
         this.pendingFreshness.set(thread, { ...pending, messageId: message.id });
-        return t("freshnessSelectFirst");
+        return t("freshnessTryNumber");
       }
-      return this.applyFreshnessUpdates(file, thread, pending.review, new Set(pending.selected), message, progress);
+      return this.applyFreshnessUpdates(file, thread, pending.review, new Set(pending.review.updates.keys()), message, progress);
     }
     if (!request) return null;
 
@@ -244,19 +232,15 @@ export class ChatController {
         ? review.updates.map((_, index) => index)
         : [...new Set(request.numbers)].map((number) => number - 1);
       if (indexes.some((index) => index < 0 || index >= review.updates.length)) {
-        this.pendingFreshness.set(thread, { ...pending, selected: [], messageId: message.id });
+        this.pendingFreshness.set(thread, { ...pending, awaitingValidNumber: true, messageId: message.id });
         return t("freshnessBadIndex", { count: review.updates.length });
       }
       const chosen = review.updates[indexes[0]];
       if (request.label && (indexes.length !== 1 || !chosen || !freshnessSelectionMatches(chosen.action, chosen.status, request.label))) {
-        this.pendingFreshness.set(thread, { ...pending, selected: [], messageId: message.id });
+        this.pendingFreshness.set(thread, { ...pending, awaitingValidNumber: true, messageId: message.id });
         return t("freshnessPickMismatch", { n: indexes[0] + 1, label: request.label });
       }
-      this.pendingFreshness.set(thread, { ...pending, selected: indexes, messageId: message.id });
-      if (indexes.length === 1 && chosen) {
-        return t("freshnessPick", { n: indexes[0] + 1, label: `${chosen.action} · ${chosen.status}` });
-      }
-      return t("freshnessPickMany", { list: indexes.map((index) => index + 1).join("、") });
+      return this.applyFreshnessUpdates(file, thread, review, new Set(indexes), message, progress);
     }
 
     this.pendingFreshness.delete(thread);
@@ -269,21 +253,8 @@ export class ChatController {
       onReasoning
     );
     if (!review.updates.length || !thread.messages.includes(message)) return renderFreshnessReview(file.basename, review);
-    this.pendingFreshness.set(thread, { file, review, messageId: message.id, selected: review.updates.map((_, index) => index) });
+    this.pendingFreshness.set(thread, { file, review, messageId: message.id });
     return renderFreshnessReview(file.basename, review);
-  }
-
-  freshnessSelection(thread: ChatThread, message: ChatMessage): { count: number; selected: readonly number[] } | undefined {
-    const pending = this.pendingFreshness.get(thread);
-    if (!pending || this.activeThread !== thread || thread.messages.at(-1) !== message || pending.messageId !== message.id) return;
-    return { count: pending.review.updates.length, selected: pending.selected };
-  }
-
-  selectFreshnessItems(thread: ChatThread, message: ChatMessage, indexes: number[]): boolean {
-    const pending = this.pendingFreshness.get(thread);
-    if (!pending || !this.freshnessSelection(thread, message) || indexes.some((index) => !pending.review.updates[index])) return false;
-    pending.selected = indexes;
-    return indexes.length > 0;
   }
 
   /**
@@ -294,8 +265,7 @@ export class ChatController {
   replyChoices(thread: ChatThread, message: ChatMessage): Array<{ label: string; reply: string }> {
     if (thread.messages.at(-1) !== message || message.status !== "done") return [];
     const freshness = this.pendingFreshness.get(thread);
-    const pending = this.pendingCodeFormat.get(thread);
-    if (freshness?.messageId === message.id || pending?.messageId === message.id
+    if ((freshness?.messageId === message.id && !freshness.awaitingValidNumber)
       || this.pendingArticleEdit.get(thread)?.messageId === message.id
       || (this.pendingEditOffer.get(thread) === message.id && message.content.trim())) {
       return [
@@ -304,12 +274,6 @@ export class ChatController {
       ];
     }
     return [];
-  }
-
-  /** A preview is waiting for the reply to come right after it. */
-  private codeFormatReviewIsCurrent(thread: ChatThread, file: TFile | null): boolean {
-    const pending = this.pendingCodeFormat.get(thread);
-    return Boolean(pending && file && pending.file === file && thread.messages.at(-3)?.id === pending.messageId);
   }
 
   private async applyFreshnessUpdates(
@@ -333,132 +297,8 @@ export class ChatController {
       return summary;
     }
     const next = { ...review, updates: unselected };
-    this.pendingFreshness.set(thread, { file, review: next, messageId: message.id, selected: unselected.map((_, index) => index) });
+    this.pendingFreshness.set(thread, { file, review: next, messageId: message.id });
     return [summary, renderFreshnessReview(file.basename, next)].join("\n\n");
-  }
-
-  /**
-   * Format only the named blocks. An explicit preview request waits for confirmation.
-   */
-  private async handleCodeFormat(
-    question: string,
-    thread: ChatThread,
-    file: TFile | null,
-    message: ChatMessage,
-    refreshMessage: () => void
-  ): Promise<string | null> {
-    const pending = this.pendingCodeFormat.get(thread);
-    const reviewIsCurrent = this.codeFormatReviewIsCurrent(thread, file);
-    const reply = reviewIsCurrent ? parseArticleUpdateReply(question) : null;
-    const chosen = reviewIsCurrent ? parseCodeFormatApply(question) : null;
-    const previewRequest = articleEditPreviewRequest(question);
-    const scope = parseCodeFormatRequest(articleEditInstruction(previewRequest ?? question));
-    if (!scope && !reply && !chosen) {
-      if (pending) this.pendingCodeFormat.delete(thread);
-      return null;
-    }
-
-    message.kind = "article-edit";
-    const progress = (stage: string) => {
-      message.content = stage;
-      refreshMessage();
-    };
-    if (reply === "decline" && pending) {
-      this.pendingCodeFormat.delete(thread);
-      return t("freshnessUnchanged");
-    }
-    if (reply === "accept" && pending) {
-      return this.applyCodeFormat(thread, pending, new Set(pending.items.map((_, index) => index)), progress);
-    }
-    if (chosen && pending) {
-      const numbers = chosen === "all" ? pending.items.map((_, index) => index) : chosen.map((number) => number - 1);
-      if (numbers.some((index) => index < 0 || index >= pending.items.length)) {
-        return t("codeFormatBadNumber", { count: pending.items.length });
-      }
-      return this.applyCodeFormat(thread, pending, new Set(numbers), progress);
-    }
-    if (!scope) return null;
-
-    this.pendingCodeFormat.delete(thread);
-    if (!file || file.extension !== "md" || file.path !== thread.filePath
-      || this.app.vault.getAbstractFileByPath(file.path) !== file) {
-      return t("openArticleFirst");
-    }
-    const content = await this.app.vault.read(file);
-    const located = locateCodeBlocks(content, scope);
-    if (located.error === "section") return t("codeFormatNoSection", { section: scope.section ?? "" });
-    if (located.error === "ambiguous") return t("codeFormatAmbiguousSection", { section: scope.section ?? "" });
-    if (located.error === "index") return t("codeFormatNoIndex", { index: scope.index ?? 0 });
-    if (!located.blocks.length) return t("codeFormatEmpty");
-
-    const candidates = located.blocks.map(({ candidate }) => candidate);
-    const comments = Boolean(scope.comments);
-    progress(t("codeFormatChecking", { count: candidates.length }));
-    const { local: decisions, model } = comments ? { local: [], model: candidates } : planCodeFormatting(candidates);
-    let failedBlocks = 0;
-    for (const batch of batchFormattingCandidates(model, { maxChars: 8000, maxItems: 10 })) {
-      try {
-        decisions.push(...await this.plugin.ai.confirmFormatting(batch, "", comments ? "code-chat-comments" : "code-chat"));
-      } catch {
-        // Other validated batches can still be written.
-        failedBlocks += batch.length;
-      }
-    }
-
-    const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-    const requested: FormattingDecision[] = [];
-    const proposed = new Set<string>();
-    for (const decision of decisions) {
-      if (decision.action !== "reformat-code") continue;
-      const candidate = byId.get(decision.id);
-      if (!candidate) continue;
-      proposed.add(decision.id);
-      if (typeof decision.content !== "string") continue;
-      if (comments && !sameCodeIgnoringComments(candidate.content, decision.content)) continue;
-      requested.push(decision);
-    }
-    const { reformats } = applyFormattingEdits(content, candidates, requested, { trustReformat: comments });
-    const items: PendingCodeFormat["items"] = [];
-    for (const { candidate, section } of located.blocks) {
-      const restored = reformats.get(candidate.id);
-      if (!restored) continue;
-      const { body, language } = restored;
-      const decision: FormattingDecision = { id: candidate.id, action: "reformat-code", language, content: body };
-      proposed.delete(candidate.id);
-      items.push({ decision, section, language, content: body });
-    }
-    const warnings = [
-      failedBlocks ? t("codeFormatBatchFailed", { count: failedBlocks }) : "",
-      proposed.size ? t("codeFormatRejected", { count: proposed.size }) : ""
-    ].filter(Boolean);
-    if (!items.length) return warnings.join("\n\n") || t(comments ? "codeFormatNoComment" : "codeFormatNone");
-
-    const formatting = { file, snapshot: content, candidates, items, warnings, messageId: message.id };
-    if (!previewRequest) {
-      return this.applyCodeFormat(thread, formatting, new Set(items.map((_, index) => index)), progress);
-    }
-    this.pendingCodeFormat.set(thread, formatting);
-    const preview = renderCodeFormatReview(items.map(({ section, language, content: body }) => ({ section, language, content: body })));
-    return [...warnings, preview].join("\n\n");
-  }
-
-  private async applyCodeFormat(
-    thread: ChatThread,
-    pending: PendingCodeFormat,
-    selected: Set<number>,
-    progress: (stage: string) => void
-  ): Promise<string> {
-    this.pendingCodeFormat.delete(thread);
-    if (!this.canEdit(thread, pending.file)) return t("openArticleFirst");
-    if (await this.app.vault.read(pending.file) !== pending.snapshot) return t("codeFormatChanged");
-    const decisions = pending.items.filter((_, index) => selected.has(index)).map((item) => item.decision);
-    const edited = applyFormattingEdits(pending.snapshot, pending.candidates, decisions, { trustReformat: true });
-    progress(t("updatingArticle"));
-    await this.app.vault.process(pending.file, (latest) => {
-      if (latest !== pending.snapshot) throw new Error(t("codeFormatChanged"));
-      return edited.content;
-    });
-    return [t("codeFormatApplied", { count: edited.applied }), ...pending.warnings].join("\n\n");
   }
 
   /** The last ordinary answer. Reports and previews are not article text. */
@@ -492,7 +332,8 @@ export class ChatController {
     file: TFile | null,
     message: ChatMessage,
     refreshMessage: () => void,
-    onReasoning: (delta: string) => void
+    onReasoning: (delta: string) => void,
+    selection?: NoteEditTarget
   ): Promise<string | null> {
     const pending = this.pendingArticleEdit.get(thread);
     const reviewIsCurrent = this.articleEditReviewIsCurrent(thread, file);
@@ -552,14 +393,17 @@ export class ChatController {
     this.pendingArticleEdit.delete(thread);
     progress(t("readingArticle"));
     const content = await this.app.vault.read(file);
+    const located = articleEditTargets(content, instruction, offerIsCurrent ? undefined : selection);
+    if ("error" in located) return located.error;
     const proposal = await this.plugin.ai.proposeArticleEdits(
       instruction,
       content,
       onReasoning,
-      this.previousAnswer(thread, message.id)
+      this.previousAnswer(thread, message.id),
+      located.targets
     );
     if (!proposal.edits) return t("articleEditInvalid");
-    const prepared = chatEdits(content, proposal.edits);
+    const prepared = chatEdits(content, proposal.edits, located.targets);
     if (!prepared.items.length) {
       if (!prepared.rejected.length) return t("articleEditNone");
       if (proposal.truncated && prepared.rejected.some((item) => item.reason === "missing")) return t("articleEditMissingLong");
@@ -574,8 +418,9 @@ export class ChatController {
       for (const rejected of prepared.rejected) items.splice(rejected.index, 0, { edits: [], skip: rejected.reason });
       return this.applyArticleEdit(thread, { file, items, messageId: message.id }, new Set(items.map((_, index) => index)), message, progress);
     }
-    this.pendingArticleEdit.set(thread, { file, items: prepared.items, messageId: message.id });
-    return renderArticleEditReview(prepared.items);
+    const items = groupArticleEditPreview(prepared.items);
+    this.pendingArticleEdit.set(thread, { file, items, messageId: message.id });
+    return renderArticleEditReview(items);
   }
 
   private async applyArticleEdit(
@@ -588,15 +433,25 @@ export class ChatController {
     if (!this.canEdit(thread, pending.file)) return t("editArticleFirst");
     progress(t("updatingArticle"));
     let commit = commitNoteEdits("", [], selected);
+    let targetChanged = false;
     await this.app.vault.process(pending.file, (latest) => {
+      if (!this.canEdit(thread, pending.file)) {
+        targetChanged = true;
+        return latest;
+      }
       commit = commitNoteEdits(latest, pending.items, selected);
       return commit.content;
     });
+    if (targetChanged) {
+      this.pendingArticleEdit.delete(thread);
+      return t("editArticleFirst");
+    }
     const finished = new Set([...commit.written, ...commit.skipped.map((skip) => skip.index)]);
     const remaining = pending.items.filter((_, index) => !finished.has(index));
     if (remaining.length) this.pendingArticleEdit.set(thread, { file: pending.file, items: remaining, messageId: message.id });
     else this.pendingArticleEdit.delete(thread);
-    return renderArticleEditResult(commit, remaining);
+    const writtenCount = commit.written.reduce((count, index) => count + pending.items[index].edits.length, 0);
+    return renderArticleEditResult(commit, remaining, writtenCount);
   }
 
   findPreviousUserMessage(thread: ChatThread, assistantId: string): ChatMessage | null {
@@ -613,9 +468,6 @@ export class ChatController {
     const count = thread.messages[index + 1]?.role === "assistant" ? 2 : 1;
     if (this.pendingFreshness.get(thread)?.messageId === thread.messages[index + 1]?.id) {
       this.pendingFreshness.delete(thread);
-    }
-    if (this.pendingCodeFormat.get(thread)?.messageId === thread.messages[index + 1]?.id) {
-      this.pendingCodeFormat.delete(thread);
     }
     if (this.pendingArticleEdit.get(thread)?.messageId === thread.messages[index + 1]?.id) {
       this.pendingArticleEdit.delete(thread);

@@ -14,7 +14,10 @@ export interface NoteEdit {
   text?: string;
   paragraph?: string;
   stack?: boolean;
+  scope?: NoteEditTarget & { snapshot: string };
 }
+
+export interface NoteEditTarget { start: number; text: string; codeBlock?: boolean }
 
 export interface EditItem {
   edits: NoteEdit[];
@@ -62,15 +65,26 @@ interface Located {
   stack: boolean;
 }
 
+interface FoundAnchor {
+  start: number;
+  end: number;
+  originalStart: number;
+  originalEnd: number;
+  scope?: { start: number; end: number };
+}
+
 /** Turn model output into items. Invalid anchors are returned separately and are not confirmable. */
 export function prepareChatEdits(
   original: string,
-  edits: NoteEdit[]
+  edits: NoteEdit[],
+  targets: readonly NoteEditTarget[] = []
 ): { items: EditItem[]; rejected: Array<{ index: number; reason: EditSkipReason }> } {
+  const view = openNote(original);
+  const scopes = targets.map((target) => ({ ...target, snapshot: view.normalized }));
   const items: EditItem[] = [];
   const rejected: Array<{ index: number; reason: EditSkipReason }> = [];
   edits.slice(0, 8).forEach((edit, index) => {
-    const prepared = previewEdit(original, edit);
+    const prepared = previewEdit(view, edit, scopes);
     if ("reason" in prepared) rejected.push({ index, reason: prepared.reason });
     else items.push({ edits: [prepared] });
   });
@@ -109,9 +123,24 @@ export function commitNoteEdits(original: string, items: EditItem[], selected: R
     skipped.push({ index, reason: "conflict" });
   }
 
-  const writes = [...located.values()].flat().sort(compareWrites);
+  const fences = closedCodeFences(original);
   let content = original;
-  for (const write of writes) content = content.slice(0, write.start) + write.text + content.slice(write.end);
+  while (located.size) {
+    const writes = [...located.values()].flat().sort(compareWrites);
+    content = original;
+    for (const write of writes) content = content.slice(0, write.start) + write.text + content.slice(write.end);
+    const broken = findBrokenFences(fences, content, writes);
+    if (!broken.length) break;
+    const affected = new Set(writes.filter((write) => broken.some((fence) =>
+      write.start < fence.after && write.end >= fence.opening
+    )).map(({ item }) => item));
+    const invalid = affected.size ? affected : [...located.keys()];
+    for (const index of invalid) {
+      located.delete(index);
+      skipped.push({ index, reason: "protected" });
+    }
+    content = original;
+  }
   skipped.sort((a, b) => a.index - b.index);
   return { content, written: [...located.keys()].sort((a, b) => a - b), skipped };
 }
@@ -130,22 +159,26 @@ export function anchorContext(original: string, anchor: string): { paragraph: st
   return { paragraph: paragraphAt(view, found.start, found.end).text, next: view.normalized[found.end] ?? "" };
 }
 
-function previewEdit(original: string, edit: NoteEdit): NoteEdit | { reason: EditSkipReason } {
-  const view = openNote(original);
-  const found = findAnchor(view, edit.anchor);
+function previewEdit(view: NoteView, edit: NoteEdit, scopes: NonNullable<NoteEdit["scope"]>[]): NoteEdit | { reason: EditSkipReason } {
+  const matches = scopes.map((scope) => ({ scope, found: findAnchor(view, edit.anchor, scope) })).filter(({ found }) => found !== null);
+  if (matches.length > 1) return { reason: "ambiguous" };
+  const scoped = matches[0];
+  const found = scopes.length ? scoped?.found : findAnchor(view, edit.anchor);
   if (!found) return { reason: "missing" };
   if (Array.isArray(found)) return { reason: "ambiguous" };
+  if (scoped) edit = { ...edit, scope: scoped.scope };
   const paragraph = paragraphAt(view, found.start, found.end);
   if (edit.op === "insert") {
     const reason = checkInsert(view, paragraph, found, edit.at);
     return reason ? { reason } : { ...edit, paragraph: paragraph.text };
   }
   if (edit.paragraph !== undefined && edit.paragraph !== paragraph.text) return { reason: "paragraph" };
+  if (!preservesFences(view, found, edit.text ?? "")) return { reason: "protected" };
   return edit;
 }
 
 function placeEdit(view: NoteView, edit: NoteEdit): { start: number; end: number; text: string } | { reason: EditSkipReason } {
-  const found = findAnchor(view, edit.anchor);
+  const found = findAnchor(view, edit.anchor, edit.scope);
   if (!found) return { reason: "missing" };
   if (Array.isArray(found)) return { reason: "ambiguous" };
   const paragraph = paragraphAt(view, found.start, found.end);
@@ -155,6 +188,7 @@ function placeEdit(view: NoteView, edit: NoteEdit): { start: number; end: number
   }
   if (edit.paragraph !== undefined && edit.paragraph !== paragraph.text) return { reason: "paragraph" };
   const text = withNewline(edit.text ?? "", view.newline);
+  if (edit.op !== "insert" && !preservesFences(view, found, edit.text ?? "")) return { reason: "protected" };
   if (edit.op === "delete") return { start: found.originalStart, end: found.originalEnd, text: "" };
   if (edit.op === "replace") return { start: found.originalStart, end: found.originalEnd, text };
   const gap = view.newline + view.newline;
@@ -173,13 +207,37 @@ function conflictingItems(ops: Located[]): Set<number> {
     for (let right = left + 1; right < ops.length; right += 1) {
       const a = ops[left];
       const b = ops[right];
-      if (a.item === b.item) continue;
       if (!overlaps(a, b)) continue;
       conflicted.add(a.item);
       conflicted.add(b.item);
     }
   }
   return conflicted;
+}
+
+interface CodeFenceOffsets {
+  marker: string;
+  opening: number;
+  closing: number;
+  after: number;
+}
+
+function closedCodeFences(markdown: string): CodeFenceOffsets[] {
+  const lines = lineTable(markdown);
+  return protectedRanges(lines.map(({ text }) => text)).flatMap(({ marker, start, end, closed }) =>
+    closed && /^[`~]/.test(marker) ? [{ marker, opening: lines[start].start, closing: lines[end].start, after: lines[end].end }] : []
+  );
+}
+
+function findBrokenFences(fences: readonly CodeFenceOffsets[], content: string, writes: readonly Located[]): CodeFenceOffsets[] {
+  if (!fences.length) return [];
+  const updated = new Map(closedCodeFences(content).map((fence) => [fence.opening, fence]));
+  const mapped = (offset: number): number => writes.reduce((position, write) =>
+    write.end <= offset ? position + write.text.length - (write.end - write.start) : position, offset);
+  return fences.filter((fence) => {
+    const current = updated.get(mapped(fence.opening));
+    return current?.marker !== fence.marker || current.closing !== mapped(fence.closing);
+  });
 }
 
 /** Higher offsets first. A range that shares its start with an insert must run first, or the insert shifts the range onto the new text. */
@@ -200,15 +258,24 @@ function overlaps(a: Located, b: Located): boolean {
   return a.start < b.end && b.start < a.end;
 }
 
-function findAnchor(view: NoteView, anchor: string): { start: number; end: number; originalStart: number; originalEnd: number } | Array<unknown> | null {
+function findAnchor(view: NoteView, anchor: string, scope?: NoteEdit["scope"]): FoundAnchor | Array<unknown> | null {
   const needle = anchor.replace(/\r\n/g, "\n");
   if (!needle.trim()) return null;
   const excluded = exclusionRanges(view.normalized);
   const hits: Array<{ start: number; end: number }> = [];
-  let from = 0;
-  while (from <= view.normalized.length) {
+  let from = scope?.start ?? 0;
+  if (scope && scope.snapshot !== view.normalized) {
+    const hits = scopePositions(view.normalized, scope);
+    if (hits.length === 0) return null;
+    if (hits.length > 1 || scopePositions(scope.snapshot, scope).length > 1) return [];
+    [from] = hits;
+  }
+  if (scope && !view.normalized.startsWith(scope.text, from)) return null;
+  const scopeStart = from;
+  const limit = scope ? from + scope.text.length : view.normalized.length;
+  while (from < limit) {
     const start = view.normalized.indexOf(needle, from);
-    if (start < 0) break;
+    if (start < 0 || start + needle.length > limit) break;
     const end = start + needle.length;
     from = start + 1;
     if (excluded.some((range) => start < range.end && end > range.start)) continue;
@@ -221,21 +288,51 @@ function findAnchor(view: NoteView, anchor: string): { start: number; end: numbe
   return {
     ...hit,
     originalStart: view.map[hit.start],
-    originalEnd: view.map[hit.end]
+    originalEnd: view.map[hit.end],
+    scope: scope ? { start: scopeStart, end: limit } : undefined
   };
 }
 
-function checkInsert(
-  view: NoteView,
-  paragraph: Paragraph,
-  anchor: { start: number; end: number },
-  at: NoteEdit["at"]
-): EditSkipReason | undefined {
+function scopePositions(markdown: string, scope: NoteEditTarget): number[] {
+  if (scope.codeBlock) {
+    const lines = lineTable(markdown);
+    return protectedRanges(lines.map(({ text }) => text)).flatMap(({ start, end, closed, marker }) => {
+      if (!closed || !/^[`~]/.test(marker)) return [];
+      const offset = lines[start + 1].start;
+      return markdown.slice(offset, lines[end].start - 1) === scope.text ? [offset] : [];
+    });
+  }
+  const first = markdown.indexOf(scope.text);
+  if (first < 0) return [];
+  const second = markdown.indexOf(scope.text, first + 1);
+  return second < 0 ? [first] : [first, second];
+}
+
+function checkInsert(view: NoteView, paragraph: Paragraph, anchor: FoundAnchor, at: NoteEdit["at"]): EditSkipReason | undefined {
   const before = view.normalized.slice(Math.min(anchor.start, paragraph.start), paragraph.start);
   const after = view.normalized.slice(paragraph.end, Math.max(anchor.end, paragraph.end));
   if (before.trim() || after.trim()) return "span";
   const offset = at === "before" ? paragraph.start : paragraph.end;
+  if (anchor.scope && (offset < anchor.scope.start || offset > anchor.scope.end)) return "span";
   return paragraph.unclosedFrom !== undefined && offset > paragraph.unclosedFrom ? "protected" : undefined;
+}
+
+function preservesFences(view: NoteView, found: { start: number; end: number }, replacement: string): boolean {
+  const lines = lineTable(view.normalized);
+  const fences = protectedRanges(lines.map(({ text }) => text)).filter(({ marker }) => marker[0] === "`" || marker[0] === "~");
+  for (const fence of fences) {
+    const opener = lines[fence.start];
+    const closer = lines[fence.end];
+    if (found.end <= opener.start || found.start >= closer.end) continue;
+    if (!fence.closed || found.start < opener.end || found.end >= closer.start) return false;
+    const text = replacement.replace(/\r\n/g, "\n");
+    const updated = view.normalized.slice(0, found.start) + text + view.normalized.slice(found.end);
+    const extraLines = text.split("\n").length - view.normalized.slice(found.start, found.end).split("\n").length;
+    if (!protectedRanges(updated.split("\n")).some((range) =>
+      range.closed && range.start === fence.start && range.end === fence.end + extraLines && range.marker === fence.marker
+    )) return false;
+  }
+  return true;
 }
 
 function paragraphAt(view: NoteView, start: number, end: number): Paragraph & { originalStart: number; originalEnd: number } {

@@ -16,8 +16,7 @@ await esbuild.build({
 const {
   parseCodeFormatRequest,
   parseCodeFormatApply,
-  locateCodeBlocks,
-  renderCodeFormatReview
+  locateCodeBlocks
 } = await import(pathToFileURL(join(tempDir, "code-format-chat.js")).href);
 
 // Requests: whole-article and named-section forms.
@@ -28,6 +27,8 @@ assert.deepEqual(parseCodeFormatRequest("格式化 2.4 exp 章节的代码块"),
 assert.deepEqual(parseCodeFormatRequest("格式化 构建资产和体系 里的代码块"), { section: "构建资产和体系" });
 assert.deepEqual(parseCodeFormatRequest("格式化第二个代码块"), { index: 2 });
 assert.deepEqual(parseCodeFormatRequest("格式化 2.4 exp 里的第 3 个代码块"), { section: "2.4 exp", index: 3 });
+assert.deepEqual(parseCodeFormatRequest("修改第 2 个代码块"), { index: 2 });
+assert.deepEqual(parseCodeFormatRequest("给 exp 里的第 2 个代码块加注释"), { section: "exp", index: 2, comments: true });
 
 // The exact wording used in the chat, with a comment request and filler words.
 assert.deepEqual(parseCodeFormatRequest("格式化下2.4. exp下面的代码块，增加一些注释"), { section: "2.4. exp", comments: true });
@@ -104,17 +105,6 @@ const note = [
   assert.ok(located.blocks.length > 0 && located.blocks.every((block) => block.section.includes("exp")));
   assert.ok(located.blocks.every((block) => !block.section.includes("注释")));
 }
-
-const preview = renderCodeFormatReview([{ section: "2.4. exp", language: "python", content: "import os" }]);
-assert.ok(preview.includes("**1**"));
-assert.ok(preview.includes("```python\nimport os\n```"));
-assert.ok(preview.includes("要写回这个代码块吗"), "a single block is not described as 全部");
-assert.ok(!preview.includes("写入全部"));
-const twoPreview = renderCodeFormatReview([
-  { section: "a", language: "python", content: "x = 1" },
-  { section: "a", language: "python", content: "y = 2" }
-]);
-assert.ok(twoPreview.includes("写入全部"));
 
 await rm(tempDir, { recursive: true, force: true });
 console.log("code format chat tests passed");

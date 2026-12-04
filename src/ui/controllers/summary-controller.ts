@@ -14,12 +14,12 @@ export class SummaryController {
   private streamingTexts = new Map<string, string>();
   private streamingReasonings = new Map<string, string>();
   private textCache = new WeakMap<TFile, CachedSummaryText>();
-  private textLoads = new WeakMap<TFile, Promise<SummaryText | null>>();
+  private textLoads = new WeakSet<TFile>();
 
   constructor(
     private app: App,
     private plugin: KnowFlowPlugin,
-    private onStateChange: (filePath: string) => void
+    private onStateChange: (filePath: string, reason: "generation" | "text") => void
   ) {}
 
   isPending(filePath: string): boolean {
@@ -39,10 +39,9 @@ export class SummaryController {
   }
 
   getSummaryText(file: TFile): SummaryText | null | undefined {
-    const cached = this.getCachedText(file);
-    if (cached !== undefined) return cached;
-    if (!this.pending.has(file.path)) void this.refreshText(file);
-    return undefined;
+    const cached = this.textCache.get(file);
+    if (cached?.mtime !== file.stat.mtime) this.refreshText(file);
+    return cached?.text;
   }
 
   cacheText(file: TFile, text: SummaryText | null): void {
@@ -61,7 +60,7 @@ export class SummaryController {
     this.pending.add(path);
     this.errors.delete(path);
     this.clearStreaming(path);
-    this.onStateChange(path);
+    this.onStateChange(path, "generation");
     try {
       const content = await this.app.vault.read(file);
       if (!force) {
@@ -95,7 +94,7 @@ export class SummaryController {
     } finally {
       this.clearStreaming(path);
       this.pending.delete(path);
-      this.onStateChange(path);
+      this.onStateChange(path, "generation");
     }
   }
 
@@ -104,25 +103,32 @@ export class SummaryController {
     return cached?.mtime === file.stat.mtime ? cached.text : undefined;
   }
 
-  private readText(file: TFile): Promise<SummaryText | null> {
-    const cached = this.getCachedText(file);
-    if (cached !== undefined) return Promise.resolve(cached);
-    const pending = this.textLoads.get(file);
-    if (pending) return pending;
+  private refreshText(file: TFile): void {
+    const cached = this.textCache.get(file);
+    const path = file.path;
     const mtime = file.stat.mtime;
-    const load = this.plugin.summaryNotes.loadSummaryText(file)
+    if (this.pending.has(path) || this.textLoads.has(file) || cached?.mtime === mtime) return;
+    this.textLoads.add(file);
+    void this.plugin.summaryNotes.loadSummaryText(file)
       .then((text) => {
+        if (file.path !== path || file.stat.mtime !== mtime || this.pending.has(path)
+          || this.textCache.get(file) !== cached) return;
         this.textCache.set(file, { mtime, text });
-        return text;
+        const previousGuide = cached?.text?.guide ?? [];
+        const guide = text?.guide ?? [];
+        const guideChanged = previousGuide.length !== guide.length || guide.some((entry, index) => {
+          const previous = previousGuide[index];
+          return entry.heading !== previous.heading || entry.label !== previous.label || entry.detail !== previous.detail;
+        });
+        if (!cached || cached.text?.summary !== text?.summary || cached.text?.reason !== text?.reason || guideChanged) {
+          this.onStateChange(path, "text");
+        }
       })
-      .finally(() => this.textLoads.delete(file));
-    this.textLoads.set(file, load);
-    return load;
-  }
-
-  private async refreshText(file: TFile): Promise<void> {
-    await this.readText(file);
-    this.onStateChange(file.path);
+      .catch((error) => console.error("KnowFlow: summary read failed", error))
+      .finally(() => {
+        this.textLoads.delete(file);
+        if (file.path !== path || file.stat.mtime !== mtime) this.refreshText(file);
+      });
   }
 
   private clearStreaming(filePath: string): void {

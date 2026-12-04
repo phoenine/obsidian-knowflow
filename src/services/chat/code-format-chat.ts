@@ -1,6 +1,5 @@
 import { collectFencedBlocks, type FormattingCandidate } from "../clipping/formatting-candidates";
 import { protectedLineIndices, protectedRanges } from "../clipping/protected-markdown";
-import { t } from "../../i18n";
 
 export interface CodeFormatScope {
   section?: string;
@@ -10,6 +9,8 @@ export interface CodeFormatScope {
 }
 
 const COMMENT_REQUEST = /(?:增加|添加|加上|加|补充)(?:一些|一下|些)?注释/;
+export const CODE_BLOCK_ORDINAL = /第\s*(\d+|[一二三四五六七八九十]{1,3})\s*个代码块/;
+export const CODE_EDIT_REQUEST = /(?:^|[，,；;])\s*(?:(?:请(?:你|帮我)?|帮我|麻烦(?:你)?)\s*)?(?:格式化|排版|整理|重排|还原|补全|修复|(?:把|将|给|为).{0,80}(?:格式化|排版|整理|修复|加(?:上)?注释)|调整(?:一下)?(?:缩进|换行))|代码(?:块|片段)?(?:都)?需要(?:格式化|排版|整理)/;
 
 export interface LocatedCodeBlock {
   candidate: FormattingCandidate;
@@ -30,6 +31,7 @@ const REQUEST_FILLER = [
 const FILLER_PATTERN = new RegExp(REQUEST_FILLER.join("|"), "g");
 // Single-character connectors left at the edges after the phrases are removed.
 const EDGE_CONNECTORS = /^[\s，,、的里中把将在给]+|[\s，,、的里中把将在给]+$/g;
+const ORDINAL_REQUEST_LEAD = /^(?:(?:请(?:你|帮我)?|帮我|麻烦(?:你)?)\s*)?(?:把|将|给|为|修改|改写|重写|调整|编辑|替换|删掉|删除)(?:一下|下)?\s*/;
 
 /**
  * A direct instruction to format code blocks. Questions about code formatting
@@ -40,16 +42,15 @@ export function parseCodeFormatRequest(question: string): CodeFormatScope | null
   if (/^(?:我(?:觉得|认为|建议)|建议|如果|假如|假设|不要|先不要|别)/.test(text)) return null;
   if (/[？?]|为什么|怎么|如何|是否|是什么|原理|规则|区别|吗$/.test(text)) return null;
   const comments = COMMENT_REQUEST.test(text);
-  if (!/代码/.test(text) || !(comments || /格式化|排版|修复|整理|重排|还原|补全/.test(text))) return null;
-  const ordinal = /第\s*(\d+|[一二三四五六七八九十]{1,3})\s*个代码块/;
-  const indexed = ordinal.exec(text);
+  const indexed = CODE_BLOCK_ORDINAL.exec(text);
+  if (!/代码/.test(text) || !(indexed || comments || /格式化|排版|修复|整理|重排|还原|补全/.test(text))) return null;
   const index = indexed ? parseOrdinal(indexed[1]) : undefined;
-  const rest = text
-    .replace(ordinal, "")
+  const rest = (indexed ? text.slice(0, indexed.index).replace(ORDINAL_REQUEST_LEAD, "") : text)
     .replace(COMMENT_REQUEST, "")
     .replace(FILLER_PATTERN, "")
     .replace(EDGE_CONNECTORS, "")
-    .trim();
+    .trim()
+    .replace(/^(?:(?:这|此|该)(?:段|块|个))?(?:都需要|需要)?$/, "");
   return {
     ...(rest ? { section: rest } : {}),
     ...(index !== undefined ? { index } : {}),
@@ -61,9 +62,9 @@ export function parseCodeFormatRequest(question: string): CodeFormatScope | null
 export function parseCodeFormatApply(question: string): number[] | "all" | null {
   const text = question.trim().replace(/[。！.!]+$/, "");
   if (/^(?:应用|采纳)(?:全部|所有|这些)$/.test(text)) return "all";
-  const chinese = /^(?:应用|采纳)\s*第?\s*(\d{1,2}|[一二三四五六七八九十]{1,3})\s*(?:个|块|条|项)?$/.exec(text)?.[1];
+  const chinese = /^(?:只(?:要|想)?\s*)?(?:应用|采纳|更新)\s*第?\s*(\d{1,2}|[一二三四五六七八九十]{1,3})\s*(?:个|块|条|项)?$/.exec(text)?.[1];
   if (chinese) return [parseOrdinal(chinese)];
-  const english = /^apply\s+(?:code block\s+)?(\d{1,2})$/i.exec(text)?.[1];
+  const english = /^(?:only\s+)?(?:apply|update)\s+(?:(?:code block|item)\s+)?(\d{1,2})$/i.exec(text)?.[1];
   if (english) return [Number(english)];
   return null;
 }
@@ -104,15 +105,6 @@ export function locateCodeBlocks(content: string, scope: CodeFormatScope): { blo
   return { blocks };
 }
 
-export function renderCodeFormatReview(items: Array<{ section: string; language: string; content: string }>): string {
-  const sections = items.map((item, index) => {
-    const title = `**${index + 1}** · ${markdownText(item.section || t("codeFormatBody"))} · ${markdownText(item.language || "text")}`;
-    return `${title}\n\n\`\`\`${item.language || "text"}\n${item.content}\n\`\`\``;
-  });
-  const ask = items.length === 1 ? t("codeFormatAskOne") : t("codeFormatAsk");
-  return [sections.join("\n\n---\n\n"), ask].join("\n\n");
-}
-
 function normalizeTitle(value: string): string {
   return value.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 }
@@ -122,15 +114,11 @@ function titleMatches(title: string, key: string): boolean {
   return title.includes(key) || (title.length >= 2 && key.includes(title));
 }
 
-function parseOrdinal(value: string): number {
+export function parseOrdinal(value: string): number {
   if (/^\d+$/.test(value)) return Number(value);
   if (value.length === 1) return CHINESE_NUMBERS[value] ?? 0;
   if (value.startsWith("十")) return 10 + (CHINESE_NUMBERS[value.slice(1)] ?? 0);
   if (value.endsWith("十")) return (CHINESE_NUMBERS[value.slice(0, -1)] ?? 0) * 10;
   const [tens, ones] = value.split("十");
   return (CHINESE_NUMBERS[tens] ?? 0) * 10 + (CHINESE_NUMBERS[ones] ?? 0);
-}
-
-function markdownText(value: string): string {
-  return value.replace(/\s+/g, " ").trim().replace(/[\\`*_{}\[\]()<>#~!|]/g, "\\$&");
 }
