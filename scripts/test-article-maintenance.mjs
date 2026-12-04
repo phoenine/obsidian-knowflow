@@ -1199,4 +1199,44 @@ await writer.applySummary(file, summary, undefined, file.path);
 assert.equal(writes, beforeSummaryWrite + 1);
 assert.equal((await writer.loadSummaryText(file)).summary, summary.summary);
 assert.ok(contents.get(file).endsWith("用户在摘要生成期间添加的正文。"));
+
+{
+  const article = [
+    "## 实时评测 ##", "分轨检查业务逻辑和转写失误。", "### 上线清单", "检查重复建单。",
+    "## 重复标题", "第一个。", "## 重复 标题", "第二个。",
+    "```markdown", "## 示例标题", "```"
+  ].join("\n\n");
+  const guideFile = await vault.create("Clippings/章节导读.md", article);
+  globalThis.knowflowRequest = async ({ body }) => {
+    const { messages } = JSON.parse(body);
+    const { guideHeadings } = JSON.parse(messages[1].content);
+    assert.deepEqual(guideHeadings, [{ id: "h1", heading: "实时评测" }, { id: "h2", heading: "上线清单" }]);
+    return toResponse({
+      summary: "文章介绍真实语音评测。\n\n- **验收**　覆盖真实通话。",
+      guide: [
+        { headingId: "h2", label: "上线前自查", detail: "检查重复建单" },
+        { headingId: "h999", label: "无对应标题", detail: "省略" },
+        { headingId: "h1", label: "评测方法", detail: "查看如何分轨" },
+        { headingId: "h2", label: "同一标题", detail: "去重" }
+      ],
+      reason: "适合准备上线的语音客服团队。"
+    });
+  };
+  const result = await ai.summarize(guideFile.path, guideFile.basename, article);
+  assert.deepEqual(result.guide, [
+    { heading: "上线清单", label: "上线前自查", detail: "检查重复建单" },
+    { heading: "实时评测", label: "评测方法", detail: "查看如何分轨" }
+  ]);
+  const edited = "新增了导语。\n\n" + article.replace("### 上线清单", "### 新清单");
+  contents.set(guideFile, edited);
+  const saved = await writer.applySummary(guideFile, result);
+  assert.deepEqual(saved, { summary: result.summary, guide: result.guide.slice(1), reason: result.reason });
+  const note = contents.get(guideFile);
+  assert.match(note, /\[\[#实时评测\|评测方法\]\]/);
+  assert.doesNotMatch(note, /\[\[#上线清单/);
+  assert.ok(note.endsWith(edited));
+  assert.deepEqual(await writer.loadSummaryText(guideFile), saved);
+  contents.set(guideFile, note.replace("## 实时评测 ##", "## 评测已改名"));
+  assert.deepEqual(await writer.loadSummaryText(guideFile), { summary: result.summary, reason: result.reason });
+}
 console.log("article maintenance tests passed");

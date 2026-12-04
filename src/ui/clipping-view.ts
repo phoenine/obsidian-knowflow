@@ -14,6 +14,7 @@ export interface SummaryCardProps {
   streamingReasoning?: string;
   sourceLabel: string;
   renderMarkdownSummary: (parent: HTMLElement, markdown: string) => void;
+  onOpenSummaryHeading: (heading: string) => void;
   onRefreshSummary: () => Promise<void>;
   onGenerateSummary: () => Promise<void>;
 }
@@ -85,7 +86,25 @@ export function renderSummaryCard(content: HTMLElement, props: SummaryCardProps)
     );
   }
   if (props.summary && !props.summaryPending) {
-    props.renderMarkdownSummary(summary, `${props.summary.summary}${props.summary.reason ? `\n\n> ${props.summary.reason}` : ""}`);
+    props.renderMarkdownSummary(summary, props.summary.summary);
+    if (props.summary.guide?.length) {
+      const guide = summary.createDiv({ cls: "kf-summary-guide" });
+      setStyles(guide, { fontSize: "13px", lineHeight: "1.5", color: "var(--text-muted)" });
+      const title = guide.createEl("strong", { text: t("summaryGuide") });
+      setStyles(title, { color: "var(--text-normal)" });
+      const entries = guide.createEl("ul");
+      setStyles(entries, { margin: "4px 0 8px", paddingLeft: "18px" });
+      for (const { heading, label, detail } of props.summary.guide) {
+        const entry = entries.createEl("li");
+        const link = entry.createEl("a", { text: label, href: `#${encodeURIComponent(heading)}` });
+        link.addEventListener("click", (event) => {
+          event.preventDefault();
+          props.onOpenSummaryHeading(heading);
+        });
+        entry.createSpan({ text: `　${detail}` });
+      }
+    }
+    if (props.summary.reason) props.renderMarkdownSummary(summary, `> ${props.summary.reason}`);
   } else if (props.summaryPending && props.streamingText) {
     // 正式内容开始后完全替换 reasoning，避免两个信息层争夺注意力。
     const streamEl = summary.createDiv({ cls: "kf-streaming-text" });

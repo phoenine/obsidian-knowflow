@@ -125,6 +125,7 @@ function chatElement(tag = "div", props = {}, elements = []) {
       applySummary: async (_file, text, _meta, path) => {
         assert.equal(path, file.path);
         saved = text;
+        return text;
       },
       loadSummaryText: async () => null
     }
