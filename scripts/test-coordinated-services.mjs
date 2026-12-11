@@ -123,17 +123,22 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
   const previousWindow = globalThis.window;
   globalThis.window = { moment: () => ({ format: () => "2026-10-22" }) };
   try {
+    const untranslatedText = "– Naval Ravikant";
+    const untranslatedInfo = `1 段未更新，已保留原文（「${untranslatedText}」译文不含中文）`;
     for (const { body, calls, status, info } of [
       { body: `这篇中文文章介绍 ESP32 开发板，以及如何选择入门项目。\n\n- ${link}`, calls: 1, status: "skipped", info: "无可翻译正文" },
       { body: `${english}\n\n这一段是原文自带的中文说明。`, calls: 1, status: "completed" },
       { body: link, calls: 0, status: "skipped", info: "无可翻译正文" },
       { body: french, calls: 1, status: "completed" },
+      { body: `${english}\n\n${untranslatedText}`, calls: 1, status: "completed", info: untranslatedInfo },
       { body: `> [!summary]- AI 摘要\n> 中文摘要不改变原文语言。\n\n${english}\n\n- ${link}`, calls: 1, status: "completed" }
     ]) {
       let translationCalls = 0;
       let written;
       let success = false;
       const progress = [];
+      const notices = [];
+      globalThis.knowflowNotices = notices;
       const app = { vault: {
         read: async () => body,
         getAbstractFileByPath: () => null,
@@ -145,9 +150,13 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
           translationCalls += 1;
           assert.ok(candidates.every((candidate) => !candidate.content.includes("esp32-iphone-agent")));
           assert.ok(candidates.every((candidate) => !candidate.content.includes("中文摘要")));
-          return candidates
-            .filter((candidate) => !/\p{Script=Han}/u.test(candidate.content))
-            .map((candidate) => ({ id: candidate.id, translation: "中文译文。" }));
+          return {
+            translations: candidates
+              .filter(({ content }) => content !== untranslatedText && !/\p{Script=Han}/u.test(content))
+              .map(({ id }) => ({ id, translation: "中文译文。" })),
+            untranslated: candidates.filter(({ content }) => content === untranslatedText)
+              .map((candidate) => ({ candidate, reason: "译文不含中文" }))
+          };
         }
       };
       const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
@@ -162,8 +171,14 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
         && stepStatus === status && stepInfo === info));
       if (body.includes(link)) assert.ok(written.includes(link));
       if (body.includes(french)) assert.ok(written.includes("（中文译文。）"));
+      if (body.includes(untranslatedText)) {
+        assert.ok(written.split("\n").includes(untranslatedText));
+        assert.ok(written.includes(`${english}（中文译文。）`));
+        assert.ok(notices.some((notice) => notice.includes(untranslatedInfo)));
+      }
     }
   } finally {
+    delete globalThis.knowflowNotices;
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   }
@@ -195,9 +210,12 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
         assert.ok(!candidates.some((candidate) => candidate.content.includes("代码块")));
         assert.ok(candidates.some((candidate) => candidate.content === english));
         assert.ok(candidates.some((candidate) => candidate.content.includes("人工智能")));
-        return candidates
-          .filter((candidate) => candidate.content === english)
-          .map((candidate) => ({ id: candidate.id, translation: "一个好的线束会沿途做出许多小决定。" }));
+        return {
+          translations: candidates
+            .filter((candidate) => candidate.content === english)
+            .map((candidate) => ({ id: candidate.id, translation: "一个好的线束会沿途做出许多小决定。" })),
+          untranslated: []
+        };
       }
     };
     const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
@@ -234,7 +252,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     const ai = {
       restoreHeadingStructure: async () => { throw new Error("AI response did not contain message content."); },
       confirmFormatting: async () => { throw new Error("AI response did not contain message content."); },
-      translateEnglishParagraphs: async () => []
+      translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
     };
     const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
       recordPipelineSuccess: async () => { success = true; },
@@ -286,7 +304,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
           id, action: "reformat-code", language: "python", content: content === python ? corrected : fence(corrected)
         }));
       },
-      translateEnglishParagraphs: async () => []
+      translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
     };
     const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
       recordPipelineSuccess: async () => {},
@@ -352,7 +370,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
         inFlight -= 1;
         return batch.map((candidate) => ({ id: candidate.id, action: "wrap-code", language: "yaml" }));
       },
-      translateEnglishParagraphs: async () => []
+      translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
     };
     const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
       recordPipelineSuccess: async () => {},
@@ -400,7 +418,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
           tags: ["agent-memory"]
         };
       },
-      translateEnglishParagraphs: async () => []
+      translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
     }, { runExclusive: async (_path, operation) => operation() });
     await pipeline.process({ path: "Clippings/Memory.md", basename: "Memory" }, (...event) => progress.push(event));
     assert.match(written, /简要描述: "说明事件日志和派生索引的分工。"/);
@@ -435,7 +453,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
         propertyCalls += 1;
         return { description: "说明事件日志和派生索引的分工。", readingValue: 5, category: "人工智能", tags: ["agent-memory"] };
       },
-      translateEnglishParagraphs: async () => []
+      translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
     }, { runExclusive: async (_path, operation) => operation() }).process(
       { path: "Clippings/Memory.md", basename: "Memory" }
     );
@@ -453,7 +471,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
       setPipelineStatus: async (status) => { assert.fail(status.error); }
     }, {
       proposeNoteProperties: async () => ({}),
-      translateEnglishParagraphs: async () => []
+      translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
     }, { runExclusive: async (_path, operation) => operation() }).process(
       { path: "Clippings/Memory.md", basename: "Memory" }
     );
@@ -466,7 +484,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
       setPipelineStatus: async (status) => { assert.fail(status.error); }
     }, {
       proposeNoteProperties: async () => { throw new Error("model down"); },
-      translateEnglishParagraphs: async () => []
+      translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
     }, { runExclusive: async (_path, operation) => operation() }).process(
       { path: "Clippings/Memory.md", basename: "Memory" }
     );
@@ -735,7 +753,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
       recordPipelineSuccess: async () => {},
       setPipelineStatus: async (status) => { assert.fail(status.error); }
-    }, { translateEnglishParagraphs: async () => [] }, { runExclusive: async (_path, operation) => operation() });
+    }, { translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] }) }, { runExclusive: async (_path, operation) => operation() });
     await pipeline.process({ path: "Clippings/Fences.md", basename: "Fences" });
     assert.ok(written.includes(listFence), "an indented list fence must keep its tabs");
     assert.ok(written.includes(calloutFence), "a callout fence must keep its tabs");

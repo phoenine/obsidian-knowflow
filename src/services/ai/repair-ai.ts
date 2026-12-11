@@ -1,10 +1,11 @@
 import type { AiModelConfig } from "../../types";
-import { AiTransport } from "./ai-transport";
+import { EmptyAiResponseError, InvalidAiJsonError, type AiTransport } from "./ai-transport";
 import { batchTranslationCandidates, invalidTranslationReason } from "../clipping/translation-candidates";
 import type { TranslationCandidate, TranslationDecision } from "../clipping/translation-candidates";
 
-interface TranslationResponse {
+export interface TranslationResult {
   translations: TranslationDecision[];
+  untranslated: Array<{ candidate: TranslationCandidate; reason: string }>;
 }
 
 export class RepairAi {
@@ -14,14 +15,14 @@ export class RepairAi {
     config: AiModelConfig,
     title: string,
     candidates: TranslationCandidate[]
-  ): Promise<TranslationDecision[]> {
-    if (candidates.length === 0) return [];
+  ): Promise<TranslationResult> {
     const batches = batchTranslationCandidates(candidates);
     const translations: TranslationDecision[] = [];
+    const untranslated: TranslationResult["untranslated"] = [];
     for (let index = 0; index < batches.length; index += 1) {
       const batch = batches[index];
       try {
-        const payload = await this.transport.requestJson<TranslationResponse>(config, [
+        const payload = await this.transport.requestJson<unknown>(config, [
           {
             role: "system",
             content: [
@@ -43,60 +44,53 @@ export class RepairAi {
             })
           }
         ]);
-        const normalized = normalizeTranslationResponse(payload, batch);
-        translations.push(...normalized);
+        const result = normalizeTranslationResponse(payload, batch);
+        translations.push(...result.translations);
+        untranslated.push(...result.untranslated);
       } catch (error) {
+        if (error instanceof EmptyAiResponseError || error instanceof InvalidAiJsonError) {
+          const reason = error instanceof EmptyAiResponseError ? "模型未返回译文" : "翻译响应无法解析";
+          untranslated.push(...batch.map((candidate) => ({ candidate, reason })));
+          continue;
+        }
         throw new Error(
           `英文翻译批次 ${index + 1}/${batches.length} 处理失败：${error instanceof Error ? error.message : String(error)}`
         );
       }
     }
-    return translations;
+    return { translations, untranslated };
   }
 }
 
 function normalizeTranslationResponse(
   value: unknown,
   candidates: TranslationCandidate[]
-): TranslationDecision[] {
+): TranslationResult {
   if (!value || typeof value !== "object" || !("translations" in value) || !Array.isArray(value.translations)) {
-    throw new Error("翻译响应格式错误：translations 必须为数组。");
+    return {
+      translations: [],
+      untranslated: candidates.map((candidate) => ({ candidate, reason: "翻译响应格式错误" }))
+    };
   }
-  const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-  const seen = new Set<string>();
-  const errors: string[] = [];
-  const normalized: TranslationDecision[] = [];
-  for (const [index, item] of value.translations.entries()) {
-    const record = item && typeof item === "object" ? item as { id?: unknown; action?: unknown; translation?: unknown } : null;
-    if (!record || typeof record.id !== "string") {
-      errors.push(`第 ${index + 1} 项缺少有效 id`);
-      continue;
-    }
-    const candidate = byId.get(record.id);
-    if (!candidate) {
-      errors.push(`未知 id：${record.id.slice(0, 80)}`);
-      continue;
-    }
-    if (seen.has(record.id)) {
-      errors.push(describeTranslationCandidate(candidate, "重复返回"));
-      continue;
-    }
-    seen.add(record.id);
-    if (record.action === "skip") continue;
-    const reason = invalidTranslationReason(record.translation);
-    if (reason) errors.push(describeTranslationCandidate(candidate, reason));
-    else normalized.push({ id: record.id, translation: (record.translation as string).trim() });
-  }
-  for (const candidate of candidates) {
-    if (!seen.has(candidate.id)) errors.push(describeTranslationCandidate(candidate, "未返回译文"));
-  }
-  if (errors.length > 0) {
-    const details = errors.slice(0, 5).join("；");
-    throw new Error(`翻译响应校验失败（${errors.length} 处）：${details}${errors.length > 5 ? "；其余省略" : ""}`);
-  }
-  return normalized;
-}
 
-function describeTranslationCandidate(candidate: TranslationCandidate, reason: string): string {
-  return `${candidate.id}：${reason}（原文：${candidate.content.replace(/\s+/g, " ").slice(0, 60)}）`;
+  const byId = new Map<string, { action?: unknown; translation?: unknown } | null>();
+  for (const item of value.translations) {
+    if (!item || typeof item !== "object" || typeof item.id !== "string") continue;
+    byId.set(item.id, byId.has(item.id) ? null : item);
+  }
+
+  const translations: TranslationDecision[] = [];
+  const untranslated: TranslationResult["untranslated"] = [];
+  for (const candidate of candidates) {
+    const record = byId.get(candidate.id);
+    if (record?.action === "skip") continue;
+    if (!record) {
+      untranslated.push({ candidate, reason: record === null ? "重复返回" : "未返回译文" });
+      continue;
+    }
+    const reason = invalidTranslationReason(record.translation);
+    if (reason) untranslated.push({ candidate, reason });
+    else translations.push({ id: candidate.id, translation: (record.translation as string).trim() });
+  }
+  return { translations, untranslated };
 }

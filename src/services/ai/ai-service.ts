@@ -11,10 +11,10 @@ import type { FormattingCandidate, FormattingDecision } from "../clipping/format
 import type { HeadingInput } from "../clipping/heading-structure";
 import { requestHeadingEdits } from "./heading-ai";
 import { KnowledgeAi } from "./knowledge-ai";
-import type { TranslationCandidate, TranslationDecision } from "../clipping/translation-candidates";
+import type { TranslationCandidate } from "../clipping/translation-candidates";
 import { generateArticleSummary, type SummaryDelta } from "./summary-ai";
 import { requestNoteProperties, type NotePropertyProposal } from "./note-properties-ai";
-import { RepairAi } from "./repair-ai";
+import { RepairAi, type TranslationResult } from "./repair-ai";
 import { QuizAi } from "./quiz-ai";
 import type { SkillRunner } from "../core/skill-runner";
 import translationFormatRules from "../../../skills/article-translation/references/inline-translation.md" with { type: "text" };
@@ -269,7 +269,7 @@ export class AiService {
     title: string,
     candidates: TranslationCandidate[],
     instructions?: string
-  ): Promise<TranslationDecision[]> {
+  ): Promise<TranslationResult> {
     const translate = (skill: string) => new RepairAi(new AiTransport([skill, translationFormatRules.trim()].join("\n\n")))
       .translateEnglishParagraphs(this.settings.taskModel, title, candidates);
     // Clipping passes its own skill text; the translation skill (including a vault override) must still apply.

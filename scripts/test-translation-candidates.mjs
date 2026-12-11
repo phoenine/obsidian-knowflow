@@ -11,7 +11,14 @@ await esbuild.build({
   entryPoints: ["src/services/clipping/translation-candidates.ts", "src/services/ai/repair-ai.ts"],
   format: "esm",
   outdir: tempDir,
-  platform: "node"
+  platform: "node",
+  plugins: [{
+    name: "stub-obsidian",
+    setup(build) {
+      build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "stub-obsidian" }));
+      build.onLoad({ filter: /.*/, namespace: "stub-obsidian" }, () => ({ contents: "export const requestUrl = () => {};" }));
+    }
+  }]
 });
 const {
   applyTranslationDecisions,
@@ -247,37 +254,73 @@ const validResponse = {
 };
 const translateResponse = (payload) => new RepairAi({ requestJson: async () => payload })
   .translateEnglishParagraphs({}, "Test article", candidates);
-assert.deepEqual(await translateResponse(validResponse), validResponse.translations);
-assert.deepEqual(await translateResponse({ translations: [...validResponse.translations].reverse() }), [...validResponse.translations].reverse());
-await assert.rejects(translateResponse({ translations: validResponse.translations.slice(0, 1) }), /translation-2.*未返回/);
+assert.deepEqual(await translateResponse(validResponse), { ...validResponse, untranslated: [] });
+assert.deepEqual(
+  await translateResponse({ translations: [...validResponse.translations].reverse() }),
+  { ...validResponse, untranslated: [] }
+);
 assert.deepEqual(
   await translateResponse({ translations: [
     validResponse.translations[0],
     { id: candidates[1].id, action: "skip" }
   ] }),
-  [validResponse.translations[0]],
+  { translations: [validResponse.translations[0]], untranslated: [] },
   "a skipped paragraph is acknowledged without a translation"
 );
 for (const [translation, reason] of [
-  ["Unchanged English prose.", /不含中文/],
-  ["中文译文\n第二行", /换行/],
-  ["中文译文 <!-- knowflow-translation -->", /标记/],
-  ["中文译文 ```", /围栏/],
-  ["中".repeat(12001), /过长/],
-  [123, /字符串/]
+  ["Unchanged English prose.", "译文不含中文"],
+  ["中文译文\n第二行", "译文包含换行"],
+  ["中文译文 <!-- knowflow-translation -->", "译文包含内部标记"],
+  ["中文译文 ```", "译文包含代码围栏"],
+  ["中".repeat(12001), "译文过长（超过 12000 字符）"],
+  [123, "translation 必须为字符串"]
 ]) {
-  await assert.rejects(
-    translateResponse({ translations: [validResponse.translations[0], { id: candidates[1].id, translation }] }),
-    (error) => /英文翻译批次 1\/1/.test(error.message)
-      && /translation-2/.test(error.message) && reason.test(error.message)
+  assert.deepEqual(
+    await translateResponse({ translations: [validResponse.translations[0], { id: candidates[1].id, translation }] }),
+    { translations: [validResponse.translations[0]], untranslated: [{ candidate: candidates[1], reason }] }
   );
 }
-await assert.rejects(translateResponse({ translations: [...validResponse.translations, validResponse.translations[0]] }), /translation-1.*重复/);
-await assert.rejects(translateResponse({ translations: [{ id: "wrong-id", translation: "中文译文。" }] }), /未知 id.*wrong-id/);
-await assert.rejects(translateResponse({ translations: [null] }), /第 1 项.*id/);
-for (const payload of [null, [], {}, { translations: "中文译文" }]) {
-  await assert.rejects(translateResponse(payload), /translations.*数组/);
+
+for (const [extra, reason] of [
+  [[], "未返回译文"],
+  [[{ id: "wrong-id", translation: "中文译文。" }], "未返回译文"],
+  [[null], "未返回译文"],
+  [[validResponse.translations[1], validResponse.translations[1]], "重复返回"]
+]) {
+  assert.deepEqual(
+    await translateResponse({ translations: [validResponse.translations[0], ...extra] }),
+    { translations: [validResponse.translations[0]], untranslated: [{ candidate: candidates[1], reason }] }
+  );
 }
+
+for (const payload of [null, [], {}, { translations: "中文译文" }]) {
+  assert.deepEqual(await translateResponse(payload), {
+    translations: [],
+    untranslated: candidates.map((candidate) => ({ candidate, reason: "翻译响应格式错误" }))
+  });
+}
+
+const threeBatches = Array.from({ length: 3 }, (_, index) => ({
+  id: `translation-${index + 1}`,
+  startLine: index,
+  endLine: index,
+  source: "A".repeat(7000),
+  content: "A".repeat(7000)
+}));
+const requests = [];
+const partial = await new RepairAi({
+  requestJson: async (_config, messages) => {
+    const { paragraphs } = JSON.parse(messages[1].content);
+    const [{ id }] = paragraphs;
+    requests.push(id);
+    return id === "translation-2" ? {} : { translations: [{ id, translation: "中文译文。" }] };
+  }
+}).translateEnglishParagraphs({}, "Test article", threeBatches);
+assert.deepEqual(requests, threeBatches.map(({ id }) => id));
+assert.deepEqual(partial, {
+  translations: [{ id: "translation-1", translation: "中文译文。" }, { id: "translation-3", translation: "中文译文。" }],
+  untranslated: [{ candidate: threeBatches[1], reason: "翻译响应格式错误" }]
+});
 
 await rm(tempDir, { recursive: true, force: true });
 console.log("translation candidate tests passed");

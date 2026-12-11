@@ -148,6 +148,7 @@ export class ClippingPipeline {
       };
 
       const translationPlan = planEnglishTranslation(text);
+      let translationWarning: string | undefined;
       let propertyTask: Promise<Awaited<ReturnType<ClippingPipeline["proposeNoteProperties"]>>> | undefined;
       if (translationPlan.skipReason) {
         await report(translationStep, "skipped", translationPlan.skipReason);
@@ -155,9 +156,17 @@ export class ClippingPipeline {
       } else {
         await finishImagePlan();
         await report(translationStep);
-        const translations = await this.ai.translateEnglishParagraphs(title, translationPlan.candidates, instructions);
+        const { translations, untranslated } = await this.ai.translateEnglishParagraphs(title, translationPlan.candidates, instructions);
         text = this.normalizeFinalBody(applyTranslationDecisions(text, translationPlan.candidates, translations));
-        await report(translationStep, translations.length ? "completed" : "skipped", translations.length ? undefined : "无可翻译正文");
+        if (untranslated.length) {
+          const excerpts = untranslated.slice(0, 3).map(({ candidate, reason }) => {
+            const excerpt = candidate.content.replace(/\s+/g, " ").slice(0, 60);
+            return `「${excerpt}」${reason}`;
+          });
+          translationWarning = `${untranslated.length} 段未更新，已保留原文（${excerpts.join("；")}${untranslated.length > excerpts.length ? "；其余省略" : ""}）`;
+        }
+        const translationInfo = translationWarning ?? (translations.length ? undefined : "无可翻译正文");
+        await report(translationStep, translations.length ? "completed" : "skipped", translationInfo);
         propertyTask = this.startNoteProperties(title, text);
       }
 
@@ -205,6 +214,7 @@ export class ClippingPipeline {
       // Model batches that failed, rewrites that were refused and code still collapsed must reach the user,
       // otherwise "已整理" reads as "everything was checked".
       const allWarnings = [...(headings.warning ? [headings.warning] : []), ...confirmation.notes, ...warnings];
+      if (translationWarning) allWarnings.push(translationWarning);
       const warningText = allWarnings.length ? t("checkWarnings", { warnings: allWarnings.join("；") }) : "";
       new Notice(t("organizedNotice", { images: imageResult, warnings: warningText }));
     } catch (error) {

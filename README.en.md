@@ -27,6 +27,7 @@ Available now:
 - Organize the current Markdown clipping and repair common formatting problems.
 - Fill in frontmatter, detect code blocks, and handle article categories.
 - During organize, decide by paragraph: skip a fully Chinese paragraph, and translate a fully non-Chinese paragraph into Simplified Chinese. Code, formulas, standalone links, metadata, and existing generated content are left alone.
+- KnowFlow writes only translations that pass validation. Unvalidated paragraphs keep their original text and are flagged in the organize result.
 - Generate an AI summary, a reading value, and a suggested article category.
 - Generate grouped knowledge points with evidence from the source.
 - Generate, save, and answer a Markdown quiz.
