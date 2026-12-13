@@ -1,5 +1,6 @@
-import { translationProse } from "./translation-language";
+import { isConfidentChinese, translationProse } from "./translation-language";
 import { protectedLineIndices, protectedRanges } from "./protected-markdown";
+import { unfencedCodeRanges } from "./formatting-candidates";
 
 export interface TranslationCandidate {
   id: string;
@@ -21,17 +22,20 @@ export function collectTranslationCandidates(content: string): TranslationCandid
   return planEnglishTranslation(content).candidates;
 }
 
-export function planEnglishTranslation(content: string): { candidates: TranslationCandidate[]; skipReason?: string } {
-  const candidates = collectParagraphCandidates(content);
+export function planEnglishTranslation(content: string, options?: { bodyOnly?: boolean }): { candidates: TranslationCandidate[]; skipReason?: string } {
+  const candidates = collectParagraphCandidates(content, options);
   return { candidates, skipReason: candidates.length === 0 ? "无可翻译正文" : undefined };
 }
 
-export function collectParagraphCandidates(content: string): TranslationCandidate[] {
+export function collectParagraphCandidates(content: string, options?: { bodyOnly?: boolean }): TranslationCandidate[] {
   const lines = content.split("\n");
   const candidates: TranslationCandidate[] = [];
   const protectedLines = protectedLineIndices(protectedRanges(lines));
+  for (const { start, end } of unfencedCodeRanges(lines, protectedLines)) {
+    for (let row = start; row <= end; row += 1) protectedLines.add(row);
+  }
   let inComment = false;
-  const frontmatterEnd = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+  const frontmatterEnd = !options?.bodyOnly && lines[0] === "---" ? lines.indexOf("---", 1) : -1;
   let index = frontmatterEnd >= 0 ? frontmatterEnd + 1 : 0;
 
   while (index < lines.length) {
@@ -127,7 +131,7 @@ export function applyTranslationDecisions(
 
 function isPlainParagraphLine(line: string): boolean {
   const trimmed = line.trim();
-  if (!trimmed) return false;
+  if (!trimmed || (trimmed.startsWith("%%") && trimmed.endsWith("%%"))) return false;
   if (/^(?: {4}|\t)/.test(line) || (line.includes("<!--") && !line.includes(TRANSLATION_MARKER))) return false;
   return !/^(?:#{1,6}\s|>|[-*+]\s|\d+[.)]\s|\||!\[|\[\[|<|---+$|\$\$)/.test(trimmed);
 }
@@ -138,7 +142,9 @@ function getListItemContent(line: string): string | null {
 }
 
 function isTranslatableProse(value: string): boolean {
-  return /\p{L}/u.test(translationProse(value));
+  const prose = translationProse(value);
+  if (!/\p{L}/u.test(prose)) return false;
+  return !isConfidentChinese(prose);
 }
 
 function hasManagedTranslationAfter(lines: string[], endLine: number): boolean {

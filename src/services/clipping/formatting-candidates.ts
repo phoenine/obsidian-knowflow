@@ -15,7 +15,7 @@ export interface FormattingCandidate {
   autoLanguage?: string;
   /** Existing fence language when collecting a mangled fenced block. */
   fenceLanguage?: string;
-  /** Body looks mangled (broken indent / mashed line breaks) and needs AI reformat. */
+  /** Hint for the model, never a prerequisite for accepting a correction. */
   needsReformat?: boolean;
   clippedLanguage?: string;
 }
@@ -35,7 +35,7 @@ import { assessUnfencedCode } from "./code-confidence";
 import { promptFenceStarts } from "./prompt-blocks";
 import { inlineCodeClosingIndex, protectedLineIndices, protectedRanges } from "./protected-markdown";
 import { clippedCodeRegions, restoreClippedFence } from "./clipped-code";
-import { expandFlatPropertyList, hasJavaScriptStructure, preservesJavaScriptStructure } from "./javascript-structure";
+import { expandFlatPropertyList, expandJsonContainer, hasJavaScriptStructure, preservesJavaScriptStructure } from "./javascript-structure";
 
 const FORMATTING_BATCH_CHARS = 16000;
 
@@ -84,6 +84,26 @@ export function batchFormattingCandidates(
   return batches;
 }
 
+/** Scope IDs to the request that produced them. Never let response order break a tie. */
+export function matchFormattingBatch(batch: FormattingCandidate[], replies: FormattingDecision[]) {
+  const expected = new Map(batch.map((item) => [item.id, item]));
+  const unique = new Map<string, FormattingDecision | null>();
+  let unknown = 0;
+  for (const reply of replies) {
+    const target = expected.get(reply.id);
+    if (!target) {
+      unknown++;
+      continue;
+    }
+    const compatible = reply.action === "keep" || (target.type === "possible-code"
+      ? reply.action === "wrap-code"
+      : reply.action === "reformat-code" || reply.action === "strip-line-numbers" || reply.action === "set-code-language");
+    unique.set(reply.id, compatible && !unique.has(reply.id) ? reply : null);
+  }
+  const decisions = [...unique.values()].filter((item): item is FormattingDecision => item !== null);
+  return { decisions, unknown, unresolved: batch.length - decisions.length };
+}
+
 export function applyFormattingDecisions(
   content: string,
   candidates: FormattingCandidate[],
@@ -115,8 +135,11 @@ export function applyFormattingEdits(
 
     const current = lines.slice(candidate.startLine, candidate.endLine + 1).join("\n");
     if (candidate.type === "fenced-code") {
-      const fenceLang = lines[candidate.startLine].replace(/^\s*```/, "").trim();
-      const expected = `\`\`\`${fenceLang}\n${candidate.content}\n\`\`\``;
+      const openingLine = lines[candidate.startLine];
+      if (!openingLine?.startsWith("```")) continue;
+      const fenceLang = openingLine.slice(3).trim();
+      if (candidate.fenceLanguage !== undefined && fenceLang !== candidate.fenceLanguage) continue;
+      const expected = `${openingLine}\n${candidate.content}\n\`\`\``;
       if (current !== expected) continue;
 
       if (decision.action === "strip-line-numbers") {
@@ -128,13 +151,12 @@ export function applyFormattingEdits(
       }
 
       if (decision.action === "reformat-code") {
-        // Only allow replacements for blocks marked for reformatting.
-        if (!candidate.needsReformat) continue;
         const restored = assessCodeRestore(candidate, decision, options.allowCodeCorrections);
         if (!restored.ok) {
           rejectedReformats += 1;
           continue;
         }
+        if (restored.body === candidate.content && restored.language === fenceLang) continue;
         lines.splice(
           candidate.startLine,
           candidate.endLine - candidate.startLine + 1,
@@ -249,14 +271,37 @@ interface RestoredCode {
 
 export type CodeRestore =
   | ({ ok: true } & RestoredCode)
-  | { ok: false; reason: "empty" | "fence" | "tokens" | "break" | "layout" };
+  | { ok: false; reason: "empty" | "fence" | "truncated" | "tokens" | "break" | "layout" };
+
+/**
+ * A body far shorter than the block it replaces is a truncated answer, not a correction. A bare
+ * omission line (`# ...`, `// ...`) the model ADDED — one that was not already in the source — is the
+ * same signal; an ellipsis that the source already had is left alone.
+ */
+function looksTruncated(source: string, body: string): boolean {
+  const sourceChars = source.replace(/\s+/g, "").length;
+  const bodyChars = body.trim().replace(/\s+/g, "").length;
+  if (sourceChars >= 40 && bodyChars * 2 < sourceChars) return true;
+  return omissionLines(body) > omissionLines(source);
+}
+
+function omissionLines(text: string): number {
+  let count = 0;
+  for (const line of text.split("\n")) {
+    if (/^\s*(?:#|\/\/|--|\/\*)?\s*\.{2,}\s*(?:\*\/)?\s*$/.test(line)) count += 1;
+  }
+  return count;
+}
 
 /** Layout-only changes also need a check specific to the language. */
 export function assessCodeRestore(candidate: FormattingCandidate, decision: FormattingDecision, allowCodeCorrections = false): CodeRestore {
   const body = typeof decision.content === "string" ? trimCodeFenceBody(decision.content) : "";
-  if (!body) return { ok: false, reason: "empty" };
+  if (!body || /^(?:(?:#|\/\/|\/\*)\s*)?(?:\.{3,}|…+|省略(?:其余)?(?:代码)?|其余代码不变|rest of (?:the )?code omitted)(?:\s*\*\/)?$/i.test(body.trim())) {
+    return { ok: false, reason: "empty" };
+  }
   if (/```/.test(body)) return { ok: false, reason: "fence" };
   const language = restoredLanguage(candidate.content, normalizeLanguage(candidate.fenceLanguage), normalizeLanguage(decision.language));
+  if (allowCodeCorrections && looksTruncated(trimCodeFenceBody(candidate.content), body)) return { ok: false, reason: "truncated" };
   if (!allowCodeCorrections) {
     if (!isSafeCodeReformat(candidate, body)) return { ok: false, reason: "tokens" };
     if (introducesRestrictedBreak(candidate.content, body)) return { ok: false, reason: "break" };
@@ -483,7 +528,9 @@ export function contradictsPythonLabel(body: string, language: string): boolean 
 }
 
 function isUnsetFenceLanguage(language: string): boolean {
-  return !language || language === "text" || language === "plain";
+  // Clippers emit labels in any case (`Plain`, `Python`, `TEXT`); the check must not depend on it.
+  const label = language.trim().toLowerCase();
+  return !label || label === "text" || label === "plain";
 }
 
 function makeFencedCodeCandidate(
@@ -495,6 +542,8 @@ function makeFencedCodeCandidate(
   lines: string[]
 ): FormattingCandidate | null {
   const plainLooking = preferTextLanguage(body);
+  // A valid JSON container can be expanded locally without regenerating any values.
+  if (fenceLanguage.toLowerCase() === "json" && expandJsonContainer(body)) return null;
   const needsFmt = needsCodeReformat(body);
   const hasNumberPrefixes = stripSequentialLineNumbers(body) !== body;
   // Clear non-code prose: leave to mechanical `text` normalization, skip LLM.
@@ -504,7 +553,7 @@ function makeFencedCodeCandidate(
   const current = normalizeLanguage(fenceLanguage);
   const evident = evidentLanguage(body, current);
   const correctedLanguage = evident && !keepsLanguage(current, evident) ? evident : null;
-  if (!needsLang && !needsFmt && !hasNumberPrefixes && !correctedLanguage) return null;
+  if (!needsLang && !needsFmt && !hasNumberPrefixes && !correctedLanguage && !body.includes("\u00a0")) return null;
 
   const candidate = makeCandidate(index, "fenced-code", startLine, endLine, body, lines);
   if (fenceLanguage) candidate.fenceLanguage = fenceLanguage;
@@ -530,6 +579,10 @@ export function collectCodeCandidates(content: string): {
     if (candidate) fencedCode.push(candidate);
   }
 
+  return { possibleCode: collectPossibleCode(lines, occupied), fencedCode };
+}
+
+function collectPossibleCode(lines: string[], occupied: ReadonlySet<number>): FormattingCandidate[] {
   const possibleCode: FormattingCandidate[] = [];
   let index = 0;
   while (index < lines.length) {
@@ -561,11 +614,15 @@ export function collectCodeCandidates(content: string): {
       possibleCode.push(makeCandidate(possibleCode.length, "possible-code", start, end, block.join("\n"), lines));
     }
     // UNKNOWN: skip — not code-like enough
-    for (let j = start; j <= end; j += 1) occupied.add(j);
     index += 1;
   }
+  return possibleCode;
+}
 
-  return { possibleCode, fencedCode };
+/** Re-scan after code repairs, as inserting fences changes the line numbers used by translation. */
+export function unfencedCodeRanges(lines: string[], occupied: ReadonlySet<number>): Array<{ start: number; end: number }> {
+  const possible = collectPossibleCode(lines, occupied).map(({ startLine, endLine }) => ({ start: startLine, end: endLine }));
+  return [...possible, ...clippedCodeRegions(lines)];
 }
 
 export function collectClippedCodeCandidates(content: string): FormattingCandidate[] {
@@ -586,7 +643,7 @@ export function collectFencedBlocks(content: string): FormattingCandidate[] {
   const prompts = promptFenceStarts(lines, ranges);
   const blocks: FormattingCandidate[] = [];
   for (const { start, end, marker, closed } of ranges) {
-    if (prompts.has(start) || !closed || marker !== "```" || !lines[start].startsWith(marker) || lines[end] !== marker) continue;
+    if (prompts.has(start) || !closed || !/^[`~]/.test(marker) || !lines[start].startsWith(marker)) continue;
     const body = lines.slice(start + 1, end).join("\n");
     if (!body.trim()) continue;
     const language = lines[start].slice(marker.length).trim();
@@ -644,6 +701,12 @@ export function repairBoldFlankingLine(line: string): string {
     last = literals.lastIndex;
   }
   if (last < line.length) parts.push({ text: line.slice(last), literal: false });
+  // Remove a lone trailing marker only. Preserve paired emphasis, escapes and literal text.
+  const tail = parts.at(-1);
+  if (tail && !tail.literal && /^#{1,6}\s+\S/.test(line) && /[^*\\]\*\*$/.test(tail.text)
+    && line.indexOf("**") === line.length - 2) {
+    tail.text = tail.text.slice(0, -2).trimEnd();
+  }
   // A bold span never crosses a literal, but the character next to a literal still decides flanking.
   return parts.map((part, index) => {
     if (part.literal) return part.text;

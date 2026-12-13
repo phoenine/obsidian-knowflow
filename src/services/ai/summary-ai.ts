@@ -10,6 +10,8 @@ import longArticleRules from "../../../skills/article-summary/references/long-ar
 export type SummaryDelta = (state: { content: string; reasoning: string }) => void;
 const GUIDE_HEADING_BUDGET = 3000;
 const MAX_GUIDE_ENTRIES = 4;
+// Only the tail is visible in the fixed-height reasoning viewport. The answer stays complete.
+const REASONING_PREVIEW_CHARS = 1200;
 
 export async function generateArticleSummary(
   config: AiModelConfig,
@@ -51,7 +53,7 @@ async function requestSummaryStream(
   transport: AiTransport, config: AiModelConfig, messages: ChatRequestMessage[], onDelta: SummaryDelta
 ): Promise<string | null> {
   let fullText = "";
-  let fullReasoning = "";
+  let reasoningPreview = "";
   let preview = "";
   try {
     await transport.requestTextStream(config, messages, {
@@ -64,14 +66,14 @@ async function requestSummaryStream(
       },
       onReasoning: (delta) => {
         if (preview) return;
-        fullReasoning += delta;
-        onDelta({ content: "", reasoning: fullReasoning });
+        reasoningPreview = (reasoningPreview + delta).slice(-REASONING_PREVIEW_CHARS).replace(/^[\uDC00-\uDFFF]/, "");
+        onDelta({ content: "", reasoning: reasoningPreview });
       },
       onUsage: () => {}
     });
   } catch (error) {
     if (readCompletedSummaryField(fullText)?.trim()) return fullText;
-    if (fullText || fullReasoning) throw error;
+    if (fullText || reasoningPreview) throw error;
     return error instanceof EmptyAiResponseError ? "" : null;
   }
   return fullText;

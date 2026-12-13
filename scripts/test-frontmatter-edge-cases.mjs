@@ -21,9 +21,22 @@ await esbuild.build({
   outdir: tempDir,
   platform: "node"
 });
-const { applyArticleFrontmatter, applyLearningCompletionFrontmatter, applySummaryFrontmatter, fillEmptyNoteProperties, updateFrontmatterCategory } = await import(
+const { applyArticleFrontmatter, applyLearningCompletionFrontmatter, applySummaryFrontmatter, changedFrontmatterFields, fillEmptyNoteProperties, updateFrontmatterCategory } = await import(
   pathToFileURL(join(tempDir, "frontmatter-rules.js")).href
 );
+
+{
+  const before = "阅读价值: 4\n简要描述: 旧描述\ntags:\n  - old";
+  const current = "阅读价值: 0\n简要描述: |\n  手动编辑\n  第二行\n分类: 手动添加";
+  const preserve = changedFrontmatterFields(before, current);
+  const prepared = applyArticleFrontmatter("正文", `---\n${current}\n---\n正文`, "", { title: "正文", today: "2026-12-12" }, preserve);
+  const result = fillEmptyNoteProperties(prepared, { tags: ["ai"], readingValue: 5, category: "人工智能" },
+    { replaceExisting: true, preserve });
+  assert.ok(result.content.includes(current), "manual zero, multiline description and newly added category are preserved");
+  assert.doesNotMatch(result.content, /^tags:/m, "a deleted field stays deleted even when the template and the model would add it");
+  assert.equal(result.clearedDescription, false);
+  assert.deepEqual(result.filled, []);
+}
 
 {
   const initial = '---\n创建日期: 2026-11-24\n学习日期: <% tp.date.now("YYYY-MM-DD") %>\n阅读价值: 0\n分类: LLM\n---\n正文';

@@ -13,7 +13,23 @@ const CONFIG_TOKEN = /[ \t]+|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[{}\[\]
 export function expandFlatPropertyList(source: string, language: string): string | undefined {
   const text = source.trim();
   if (!QUOTED_PROPERTY.test(text) || /[\r\n]/.test(text)) return;
+  if (syntaxOf(text, language, true).hasErrors) return;
+  return formatConfigTokens(text);
+}
 
+/** JSON.parse checks syntax only. Keep duplicate keys, original escapes and exact numeric literals. */
+export function expandJsonContainer(source: string): string | undefined {
+  const text = source.trim();
+  if (/[\r\n]/.test(source) || !/^[{[]/.test(text)) return;
+  try {
+    JSON.parse(text);
+  } catch {
+    return;
+  }
+  return formatConfigTokens(text);
+}
+
+function formatConfigTokens(text: string): string | undefined {
   const tokens: string[] = [];
   let end = 0;
   for (const token of text.matchAll(CONFIG_TOKEN)) {
@@ -21,7 +37,7 @@ export function expandFlatPropertyList(source: string, language: string): string
     end += token[0].length;
     if (token[0].trim()) tokens.push(token[0]);
   }
-  if (end !== text.length || syntaxOf(text, language, true).hasErrors) return;
+  if (end !== text.length) return;
 
   let depth = 0;
   let previous = "";
@@ -41,7 +57,7 @@ export function expandFlatPropertyList(source: string, language: string): string
     previous = token;
   }
   const formatted = parts.join("");
-  return formatted.includes("\n") && formatted !== source ? formatted : undefined;
+  return formatted.includes("\n") && formatted !== text ? formatted : undefined;
 }
 
 export function hasJavaScriptStructure(source: string, language: string): boolean {

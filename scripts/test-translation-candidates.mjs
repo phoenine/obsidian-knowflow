@@ -8,7 +8,7 @@ import * as esbuild from "esbuild";
 const tempDir = await mkdtemp(join(tmpdir(), "knowflow-translation-"));
 await esbuild.build({
   bundle: true,
-  entryPoints: ["src/services/clipping/translation-candidates.ts", "src/services/ai/repair-ai.ts"],
+  entryPoints: ["src/services/clipping/translation-candidates.ts", "src/services/clipping/translation-language.ts", "src/services/ai/repair-ai.ts"],
   format: "esm",
   outdir: tempDir,
   platform: "node",
@@ -27,6 +27,16 @@ const {
   planEnglishTranslation
 } = await import(pathToFileURL(join(tempDir, "clipping", "translation-candidates.js")).href);
 const { RepairAi } = await import(pathToFileURL(join(tempDir, "ai", "repair-ai.js")).href);
+const { isConfidentChinese } = await import(pathToFileURL(join(tempDir, "clipping", "translation-language.js")).href);
+
+{
+  assert.equal(isConfidentChinese("粒子群优化算法是在 1995 年提出的。"), true, "pure Chinese is confident Chinese");
+  assert.equal(isConfidentChinese("PSO 算法由 Eberhart 博士提出，fitness value 是距离玉米地的距离。"), true, "Chinese with scattered terms is confident Chinese");
+  assert.equal(isConfidentChinese("This is an English sentence about algorithms."), false, "a foreign sentence is not confident Chinese");
+  assert.equal(isConfidentChinese("中文字。This is a full English sentence with enough words to translate."), false, "a real foreign sentence inside Chinese still goes to the model");
+  assert.equal(isConfidentChinese("これは英語ではなく日本語で書かれた説明文です。"), false, "other scripts are never treated as Chinese");
+  assert.equal(isConfidentChinese("Ant Colony Optimization, Particle Swarm Optimization"), false, "a short foreign label list goes to the model");
+}
 
 const english = [
   "# Reliable distributed systems",
@@ -45,6 +55,15 @@ const english = [
 
 const candidates = collectTranslationCandidates(english);
 assert.equal(candidates.length, 2);
+{
+  const prose = "The paragraph after the example must still be translated.";
+  const sample = [
+    "%%Internal comment%%", "", "apiVersion: v1", "kind: Pod", "metadata:", "  name: nginx", "",
+    "## Details", "", prose, "", "...python", "print('not prose')"
+  ].join("\n");
+  assert.deepEqual(collectTranslationCandidates(sample).map(({ content }) => content), [prose],
+    "unfenced examples, clipper fragments and comments are not sent for translation");
+}
 const fencedExample = ["````markdown", "```js", "An English sentence inside the example must stay unchanged.", "```", "````"].join("\n");
 assert.deepEqual(collectTranslationCandidates(`${english}\n\n${fencedExample}`).map(({ content }) => content),
   candidates.map(({ content }) => content));
@@ -76,10 +95,9 @@ const mixedLanguageArticle = [
 ].join("\n");
 const mixedCandidates = collectTranslationCandidates(mixedLanguageArticle);
 assert.deepEqual(mixedCandidates.map((candidate) => candidate.content), [
-  "这是一段已经存在的中文内容，不需要重复处理。",
   "This untouched English paragraph should still be selected for translation.",
   "This bilingual paragraph already has a translation. 这段内容已经有中文翻译。"
-], "language is judged per paragraph, not by dropping the article");
+], "a pure-Chinese paragraph is skipped locally, English and mixed paragraphs still go to the skill");
 assert.equal(planEnglishTranslation(mixedLanguageArticle).skipReason, undefined);
 
 const libraryMetadata = [
@@ -123,7 +141,11 @@ const unmanagedAdjacentChinese = [
   "",
   "这只是相邻的普通中文段落，不应依靠语言比例猜测它是译文。"
 ].join("\n");
-assert.equal(collectTranslationCandidates(unmanagedAdjacentChinese).length, 2, "Chinese and English paragraphs are both sent to the skill");
+assert.deepEqual(
+  collectTranslationCandidates(unmanagedAdjacentChinese).map((candidate) => candidate.content),
+  ["This English paragraph has no managed translation marker."],
+  "the Chinese paragraph is dropped locally, the English one is still sent"
+);
 const inlineTranslation = [
   "An AI agent is a language model that works in a loop until the job is done.人工智能代理循环运行直到完成工作。",
   "",
@@ -142,8 +164,8 @@ assert.ok(!inlineCandidates.some((candidate) => candidate.content.includes("代�
 
 const projectLink = "[esp32-iphone-agent](https://github.com/onehumanbeing/esp32-iphone-agent)";
 const chineseArticle = `这篇文章介绍 ESP32 开发板如何入门，以及如何选择开源项目。\n\n- ${projectLink}`;
-assert.equal(planEnglishTranslation(chineseArticle).skipReason, undefined);
-assert.equal(collectTranslationCandidates(chineseArticle).length, 1);
+assert.equal(planEnglishTranslation(chineseArticle).skipReason, "无可翻译正文");
+assert.equal(collectTranslationCandidates(chineseArticle).length, 0, "a Chinese article with only term links has nothing to translate");
 for (const content of [
   projectLink,
   `- ${projectLink}`,
@@ -170,7 +192,7 @@ for (const title of ["知识骨架", "Knowledge Map"]) {
 }
 assert.equal(collectTranslationCandidates(`---\ndescription: This English metadata does not belong to the article.\n---\n\n${english}`).length, 2);
 assert.equal(collectTranslationCandidates(`${english}\n\n> [!note] 原文备注\n> 这段中文是原作者写的正文备注。`).length, 2, "callouts stay out of the translation candidates");
-assert.equal(collectTranslationCandidates(`${english}\n\n    - 这是原文中的嵌套中文列表，不能忽略。`).length, 3);
+assert.equal(collectTranslationCandidates(`${english}\n\n    - 这是原文中的嵌套中文列表，不能忽略。`).length, 2, "a nested Chinese list item is skipped locally, the English paragraphs are still sent");
 const partiallyTranslated = applyTranslationDecisions(english, candidates, [validTranslation(candidates[0].id)]);
 assert.deepEqual(collectTranslationCandidates(partiallyTranslated).map((candidate) => candidate.content), [candidates[1].content]);
 assert.equal(collectTranslationCandidates(`${managedLegacyTranslation}\n\n${candidates[1].content}`).length, 1);

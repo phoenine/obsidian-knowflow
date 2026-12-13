@@ -1,4 +1,5 @@
 import { protectedLineIndices, protectedRanges } from "./protected-markdown";
+import { expandJsonContainer } from "./javascript-structure";
 
 const CLIPPED_MARKER = /^ {0,3}\.{3}(python|bash|sh|shell|yaml|yml|json|markdown|md|text|javascript|typescript|js|ts|sql|html|css)\s*$/i;
 
@@ -191,14 +192,5 @@ function pythonMultilineStringLines(lines: string[]): Set<number> {
 }
 
 export function prettyJsonBlock(body: string, language: string): string {
-  if (language.toLowerCase() !== "json" || body.includes("\n")) return body;
-  const trimmed = body.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return body;
-  try {
-    const value = JSON.parse(trimmed) as unknown;
-    if (value === null || typeof value !== "object") return body;
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return body;
-  }
+  return language.toLowerCase() === "json" ? expandJsonContainer(body) ?? body : body;
 }

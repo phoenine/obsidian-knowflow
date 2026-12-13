@@ -53,9 +53,10 @@ export class RepairAi {
           untranslated.push(...batch.map((candidate) => ({ candidate, reason })));
           continue;
         }
-        throw new Error(
-          `英文翻译批次 ${index + 1}/${batches.length} 处理失败：${error instanceof Error ? error.message : String(error)}`
-        );
+        // One unreachable batch must not discard the formatting and heading work already done:
+        // keep these paragraphs in the original language and let the caller report it.
+        const message = error instanceof Error ? error.message : String(error);
+        untranslated.push(...batch.map((candidate) => ({ candidate, reason: `翻译请求失败：${message.slice(0, 80)}` })));
       }
     }
     return { translations, untranslated };

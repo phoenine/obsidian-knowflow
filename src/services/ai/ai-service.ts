@@ -3,7 +3,8 @@ import { AiTransport, InvalidAiJsonError } from "./ai-transport";
 import { estimateChatUsage } from "../chat/chat-stream";
 import { buildChatRequestMessages } from "../chat/chat-context";
 import { articleForEdit, readArticleEdits } from "../chat/article-edit-chat";
-import type { NoteEdit } from "../core/note-edits";
+import { codeBlockLanguage, type TargetChange, type NoteEdit, type NoteEditTarget } from "../core/note-edits";
+import { requestTargetEdits } from "./target-edits-ai";
 import { prepareArticleForEdit, prepareArticleForAi } from "../clipping/managed-content";
 import { findPublicEvidence } from "../search/public-evidence";
 import { requestFormattingDecisions } from "./formatting-ai";
@@ -161,12 +162,29 @@ export class AiService {
     article: string,
     onReasoning?: (delta: string) => void,
     previousReply?: string,
-    targets: readonly { text: string }[] = []
-  ): Promise<{ edits: NoteEdit[] | null; truncated: boolean }> {
-    const excerpt = targets.length
-      ? { text: targets.map(({ text }) => text).join("\n\n[...]\n\n"), truncated: false }
-      : articleForEdit(prepareArticleForEdit(article), instruction);
+    targets: readonly NoteEditTarget[] = [],
+    truncated = false
+  ): Promise<
+    | { byId: true; edits: (TargetChange | null)[] | null; truncated: boolean }
+    | { byId?: false; edits: NoteEdit[] | null; truncated: boolean }
+  > {
     const reply = previousReply?.trim().slice(0, 6000) ?? "";
+    if (targets.length && targets.every((target) => target.codeBlock || target.kind)) {
+      const markdown = article.replace(/\r\n/g, "\n");
+      const codeOnly = targets.every((target) => target.codeBlock && !target.kind);
+      const blocks = targets.map(({ start, text, kind }, index) => {
+        const type = kind ?? "code";
+        return {
+          id: type + "-" + (index + 1), type, content: text,
+          ...(type === "code" ? { language: codeBlockLanguage(markdown, start) } : {})
+        };
+      });
+      const edits = await requestTargetEdits(this.settings.chatModel, blocks, instruction, reply, { codeOnly, truncated, onReasoning });
+      return { byId: true, edits, truncated };
+    }
+    const excerpt = targets.length
+      ? { text: targets.map(({ text }) => text).join("\n\n[...]\n\n"), truncated }
+      : articleForEdit(prepareArticleForEdit(article), instruction);
     const payload = await new AiTransport().requestJson<unknown>(this.settings.chatModel, [
       {
         role: "system",
@@ -252,30 +270,37 @@ export class AiService {
 
   confirmFormatting(
     candidates: FormattingCandidate[],
-    instructions: string
+    onUsage?: (usage: ChatUsage) => void
   ): Promise<FormattingDecision[]> {
-    return requestFormattingDecisions(this.settings.taskModel, candidates, instructions);
+    return requestFormattingDecisions(this.settings.taskModel, candidates, onUsage);
   }
 
-  restoreHeadingStructure(title: string, input: HeadingInput): Promise<unknown[]> {
-    return requestHeadingEdits(this.settings.taskModel, title, input);
+  restoreHeadingStructure(
+    title: string,
+    input: HeadingInput,
+    instructions?: string,
+    onUsage?: (usage: ChatUsage) => void
+  ): Promise<unknown[]> {
+    return requestHeadingEdits(this.settings.taskModel, title, input, instructions, onUsage);
   }
 
-  proposeNoteProperties(title: string, content: string, categories: string[]): Promise<NotePropertyProposal> {
-    return requestNoteProperties(this.settings.taskModel, title, content, categories);
+  proposeNoteProperties(
+    title: string,
+    content: string,
+    categories: string[],
+    onUsage?: (usage: ChatUsage) => void
+  ): Promise<NotePropertyProposal> {
+    return requestNoteProperties(this.settings.taskModel, title, content, categories, onUsage);
   }
 
   async translateEnglishParagraphs(
     title: string,
     candidates: TranslationCandidate[],
-    instructions?: string
+    onUsage?: (usage: ChatUsage) => void
   ): Promise<TranslationResult> {
-    const translate = (skill: string) => new RepairAi(new AiTransport([skill, translationFormatRules.trim()].join("\n\n")))
-      .translateEnglishParagraphs(this.settings.taskModel, title, candidates);
-    // Clipping passes its own skill text; the translation skill (including a vault override) must still apply.
-    if (instructions?.trim()) {
-      return this.skills.run("article-translation", (translationSkill) => translate([instructions, translationSkill].join("\n\n")));
-    }
-    return this.skills.run("article-translation", translate);
+    return this.skills.run("article-translation", (translationSkill) =>
+      new RepairAi(new AiTransport([translationSkill, translationFormatRules.trim()].join("\n\n"), onUsage))
+        .translateEnglishParagraphs(this.settings.taskModel, title, candidates)
+    );
   }
 }

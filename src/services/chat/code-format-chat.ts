@@ -9,8 +9,8 @@ export interface CodeFormatScope {
 }
 
 const COMMENT_REQUEST = /(?:增加|添加|加上|加|补充)(?:一些|一下|些)?注释/;
-export const CODE_BLOCK_ORDINAL = /第\s*(\d+|[一二三四五六七八九十]{1,3})\s*个代码块/;
-export const CODE_EDIT_REQUEST = /(?:^|[，,；;])\s*(?:(?:请(?:你|帮我)?|帮我|麻烦(?:你)?)\s*)?(?:格式化|排版|整理|重排|还原|补全|修复|(?:把|将|给|为).{0,80}(?:格式化|排版|整理|修复|加(?:上)?注释)|调整(?:一下)?(?:缩进|换行))|代码(?:块|片段)?(?:都)?需要(?:格式化|排版|整理)/;
+export const CODE_BLOCK_ORDINAL = /第\s*(\d+|[一二三四五六七八九十]{1,3})\s*(?:个\s*代码(?:块|段|片段)|段代码)/;
+export const CODE_EDIT_REQUEST = /(?:^|[，,；;])\s*(?:(?:请(?:你|帮我)?|帮我|麻烦(?:你)?)\s*)?(?:格式化|排版|整理|重排|还原|补全|修复|(?:把|将|给|为).{0,80}(?:格式化|排版|整理|修复|加(?:上)?注释)|调整(?:一下)?(?:缩进|换行))|代码(?:块|段|片段)?(?:都)?需要(?:格式化|排版|整理)/;
 
 export interface LocatedCodeBlock {
   candidate: FormattingCandidate;
@@ -26,7 +26,7 @@ const CHINESE_NUMBERS: Record<string, number> = {
 const REQUEST_FILLER = [
   "请帮我", "帮我", "请你", "麻烦", "格式化下", "格式化", "排版", "修复", "整理", "重排", "还原", "补全", "重新", "一下",
   "下面的", "下面", "所有的", "全部的", "所有", "全部", "文章里所有的", "文章中所有的", "文章里的", "文章中的", "文中的",
-  "文章里", "文章中", "文中", "这篇文章", "本文", "章节", "代码块", "代码"
+  "文章里", "文章中", "文中", "这篇文章", "本文", "章节", "代码块", "代码段", "代码片段", "代码"
 ].sort((a, b) => b.length - a.length);
 const FILLER_PATTERN = new RegExp(REQUEST_FILLER.join("|"), "g");
 // Single-character connectors left at the edges after the phrases are removed.

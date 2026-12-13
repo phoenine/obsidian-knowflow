@@ -1,10 +1,16 @@
-import type { AiModelConfig } from "../../types";
+import type { AiModelConfig, ChatUsage } from "../../types";
 import { AiTransport } from "./ai-transport";
 import { readHeadingEdits, type HeadingInput } from "../clipping/heading-structure";
 import headingRules from "../../../skills/clipping-update/references/headings-and-captions.md" with { type: "text" };
 
-export async function requestHeadingEdits(config: AiModelConfig, title: string, input: HeadingInput): Promise<unknown[]> {
-  const payload = await new AiTransport().requestJson<unknown>(config, [
+export async function requestHeadingEdits(
+  config: AiModelConfig,
+  title: string,
+  input: HeadingInput,
+  instructions?: string,
+  onUsage?: (usage: ChatUsage) => void
+): Promise<unknown[]> {
+  const payload = await new AiTransport(instructions ?? "", onUsage).requestJson<unknown>(config, [
     {
       role: "system",
       content: [

@@ -12,7 +12,7 @@ export class InvalidAiJsonError extends Error {}
 export class ModelConnectionError extends Error {}
 
 export class AiTransport {
-  constructor(private skillInstructions = "") {}
+  constructor(private skillInstructions = "", private onUsage?: (usage: ChatUsage) => void) {}
 
   async requestJson<T>(
     config: AiModelConfig,
@@ -40,11 +40,12 @@ export class AiTransport {
   ): Promise<string> {
     let text = "";
     try {
-      await this.requestTextStream(config, messages, {
+      const usage = await this.requestTextStream(config, messages, {
         onContent: (delta) => { text += delta; },
         onReasoning,
         onUsage: () => {}
       }, true);
+      this.onUsage?.(usage);
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       if (text || !/^AI stream failed:/.test(message)) throw error;
@@ -90,7 +91,14 @@ export class AiTransport {
     if (typeof content !== "string" || !content.trim()) {
       throw new EmptyAiResponseError("AI response did not contain message content.");
     }
+    this.spend(messages, content, response.json?.usage);
     return content.trim();
+  }
+
+  /** Report one request's usage. Endpoints that omit `usage` fall back to the local estimate. */
+  private spend(messages: ChatRequestMessage[], answer: string, raw: unknown): void {
+    if (!this.onUsage) return;
+    this.onUsage(readChatUsage(raw) ?? estimateChatUsage(this.withSkill(messages), answer));
   }
 
   async requestTextStream(
@@ -241,6 +249,19 @@ function assertModelConfig(config: AiModelConfig): void {
   if (config.runtime === "openai-compatible" && !config.apiKey.trim()) {
     throw new Error("API Key is missing for Cloud runtime.");
   }
+}
+
+/** OpenAI-compatible `usage` block. Null when the endpoint does not send one. */
+export function readChatUsage(raw: unknown): ChatUsage | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const prompt = typeof record.prompt_tokens === "number" ? record.prompt_tokens : undefined;
+  const completion = typeof record.completion_tokens === "number" ? record.completion_tokens : undefined;
+  if (prompt === undefined && completion === undefined) return null;
+  const promptTokens = prompt ?? 0;
+  const completionTokens = completion ?? 0;
+  const totalTokens = typeof record.total_tokens === "number" ? record.total_tokens : promptTokens + completionTokens;
+  return { promptTokens, completionTokens, totalTokens, estimated: false };
 }
 
 export function parseJsonResponse<T>(text: string): T {

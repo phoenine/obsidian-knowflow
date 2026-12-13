@@ -26,12 +26,20 @@ export class SkillRunner {
   constructor(private store: SkillStore, private vault?: Parameters<typeof readLegacyRepairSkill>[0]) {}
 
   async run<T>(name: SkillId, execute: (instructions: string) => Promise<T>): Promise<T> {
+    if (name === "clipping-update") {
+      const override = await this.clippingOverride();
+      return execute(override ? [BUILTIN_SKILLS[name], override].join("\n\n") : BUILTIN_SKILLS[name]);
+    }
     const custom = (await this.store.read(name))?.trim();
-    if (name !== "clipping-update") return execute(custom || BUILTIN_SKILLS[name]);
+    return execute(custom || BUILTIN_SKILLS[name]);
+  }
 
+  /** The user's own clipping rules, without the built-in text. Null when they added none. */
+  async clippingOverride(): Promise<string | null> {
+    const custom = (await this.store.read("clipping-update"))?.trim();
     const legacy = custom || (await this.store.read("clipping-repair"))?.trim()
       || (this.vault ? await readLegacyRepairSkill(this.vault) : null);
-    return execute([BUILTIN_SKILLS[name], legacy].filter(Boolean).join("\n\n"));
+    return legacy || null;
   }
 }
 

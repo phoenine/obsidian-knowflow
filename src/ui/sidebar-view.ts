@@ -12,7 +12,7 @@ import { renderArticleDetailView } from "./article-detail-view";
 import { renderTaskOverviewView } from "./task-overview-view";
 import { renderChatComposer, renderCollapsedChatComposer } from "./chat-composer";
 import { renderChatHistoryPopover } from "./chat-history-view";
-import { renderClippingView, renderSummaryCard, updateStreamingReasoning, type SummaryCardProps } from "./clipping-view";
+import { renderClippingView, renderSummaryCard, updateSummaryPreview, type SummaryCardProps } from "./clipping-view";
 import { applyActionLayout, button, disableButtonFeedback, enableButtonFeedback, formatDate, iconButton, row, section, setStyles, text } from "./dom";
 import { renderQuizResultsView } from "./quiz-results-view";
 import { renderQuizTestView } from "./quiz-test-view";
@@ -48,15 +48,15 @@ interface RelatedNotesState {
   notes: RelatedNote[];
 }
 
+const SUMMARY_PAINT_INTERVAL_MS = 64;
+
 export class KnowFlowSidebarView extends ItemView {
   private chatController: ChatController;
   private chatWorkspacePath: string | null | undefined;
   private streamingAnswerEl: HTMLElement | null = null;
   private streamingReasoningEl: HTMLElement | null = null;
   private thinkingFrame = 0;
-  private streamingSummaryContentEl: HTMLElement | null = null;
-  private streamingSummaryReasoningHistoryEl: HTMLElement | null = null;
-  private streamingSummaryReasoningLatestEl: HTMLElement | null = null;
+  private summaryPaintTimer: number | undefined;
   private summaryController: SummaryController;
   private quizController: QuizController;
   private quizSession: QuizSession | null = null;
@@ -139,6 +139,8 @@ export class KnowFlowSidebarView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.cancelSummaryPaint();
+    this.renderedContextKey = null;
     disableButtonFeedback(this.contentEl);
     this.composerResizeObserver?.disconnect();
     this.composerResizeObserver = null;
@@ -180,6 +182,8 @@ export class KnowFlowSidebarView extends ItemView {
   }
 
   render(composerFocus?: ComposerFocus, draft?: string): void {
+    // A fresh card already includes the latest snapshot from the controller.
+    this.cancelSummaryPaint();
     const context = this.plugin.router.getContext();
     this.leaveChatIfArticleChanged(context);
     const root = this.containerEl.children[1] as HTMLElement;
@@ -302,36 +306,37 @@ export class KnowFlowSidebarView extends ItemView {
       ...related
     });
 
-    this.streamingSummaryContentEl = root.querySelector(".kf-streaming-text");
-    this.streamingSummaryReasoningHistoryEl = root.querySelector(".kf-streaming-reasoning-history");
-    this.streamingSummaryReasoningLatestEl = root.querySelector(".kf-streaming-reasoning-latest");
     this.renderComposer(root, context, file.basename, file);
   }
 
-  private async ensureSummary(file: TFile, force: boolean): Promise<void> {
-    await this.summaryController.ensureSummary(file, force, {
-      onDelta: (visible, reasoning) => {
-        const context = this.plugin.router.getContext();
-        if (context.activeFile?.path !== file.path || !this.getVisibleArticleRoot(context)) return;
-        const needsContentEl = Boolean(visible) && !this.streamingSummaryContentEl;
-        const needsReasoningEl = !visible && Boolean(reasoning) && !this.streamingSummaryReasoningLatestEl;
-        if (needsContentEl || needsReasoningEl) {
-          this.render();
-          return;
-        }
-        if (this.streamingSummaryReasoningHistoryEl && this.streamingSummaryReasoningLatestEl) {
-          updateStreamingReasoning(
-            this.streamingSummaryReasoningHistoryEl,
-            this.streamingSummaryReasoningLatestEl,
-            reasoning
-          );
-        }
-        if (this.streamingSummaryContentEl) this.streamingSummaryContentEl.textContent = visible;
-      }
+  private ensureSummary(file: TFile, force: boolean): Promise<void> {
+    const path = file.path;
+    return this.summaryController.ensureSummary(file, force, {
+      onDelta: () => this.scheduleSummaryPaint(path)
     });
-    this.streamingSummaryContentEl = null;
-    this.streamingSummaryReasoningHistoryEl = null;
-    this.streamingSummaryReasoningLatestEl = null;
+  }
+
+  private cancelSummaryPaint(): void {
+    if (this.summaryPaintTimer === undefined) return;
+    window.clearTimeout(this.summaryPaintTimer);
+    this.summaryPaintTimer = undefined;
+  }
+
+  private scheduleSummaryPaint(path: string): void {
+    // The router enumerates the file explorer. Streaming only needs the already mounted article.
+    if (this.summaryPaintTimer !== undefined) return;
+    const mode = this.renderedContextKey === `article-detail:${path}` ? "article-detail"
+      : this.renderedContextKey === `clipping:${path}` ? "clipping" : null;
+    if (!mode) return;
+    this.summaryPaintTimer = window.setTimeout(() => {
+      this.summaryPaintTimer = undefined;
+      const file = this.app.workspace.getActiveFile();
+      if (file?.path !== path || !this.summaryController.isPending(path)) return;
+      const root = this.getVisibleArticleRoot({ mode, activeFile: file, selectedPath: null });
+      const card = root?.querySelector<HTMLElement>(".kf-summary");
+      if (!root || !card) return;
+      updateSummaryPreview(card, this.getSummaryCardProps(file, mode, null));
+    }, SUMMARY_PAINT_INTERVAL_MS);
   }
 
   private renderTaskOverview(root: HTMLElement, context: ViewContext): void {
@@ -544,10 +549,6 @@ export class KnowFlowSidebarView extends ItemView {
       onOpenQuiz: () => void this.openQuiz(file),
       ...related
     });
-
-    this.streamingSummaryContentEl = root.querySelector(".kf-streaming-text");
-    this.streamingSummaryReasoningHistoryEl = root.querySelector(".kf-streaming-reasoning-history");
-    this.streamingSummaryReasoningLatestEl = root.querySelector(".kf-streaming-reasoning-latest");
 
     this.renderComposer(root, context, file.basename, file);
   }

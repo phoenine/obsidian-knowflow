@@ -126,7 +126,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     const untranslatedText = "– Naval Ravikant";
     const untranslatedInfo = `1 段未更新，已保留原文（「${untranslatedText}」译文不含中文）`;
     for (const { body, calls, status, info } of [
-      { body: `这篇中文文章介绍 ESP32 开发板，以及如何选择入门项目。\n\n- ${link}`, calls: 1, status: "skipped", info: "无可翻译正文" },
+      { body: `这篇中文文章介绍 ESP32 开发板，以及如何选择入门项目。\n\n- ${link}`, calls: 0, status: "skipped", info: "无可翻译正文" },
       { body: `${english}\n\n这一段是原文自带的中文说明。`, calls: 1, status: "completed" },
       { body: link, calls: 0, status: "skipped", info: "无可翻译正文" },
       { body: french, calls: 1, status: "completed" },
@@ -234,7 +234,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
 
 {
   const yaml = ["apiVersion: v1", "kind: Pod", "metadata:", "  name: nginx"].join("\n");
-  const body = `这篇笔记已经有足够长的正文，用来通过最短长度检查。\n\n记忆架构\n\n后面还有一段说明文字，避免整篇因为一次空回复而退回。\n\n${yaml}`;
+  const body = `这篇笔记已经有足够长的正文，用来通过最短长度检查。\n\n记忆架构\n\n后面还有一段说明文字，避免整篇因为一次空回复而退回。\n\n# 1. 初始化\n${yaml}`;
   let written;
   let success = false;
   const progress = [];
@@ -252,7 +252,11 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     const ai = {
       restoreHeadingStructure: async () => { throw new Error("AI response did not contain message content."); },
       confirmFormatting: async () => { throw new Error("AI response did not contain message content."); },
-      translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
+      translateEnglishParagraphs: async (_title, candidates) => {
+        assert.ok(candidates.some(({ content }) => content.includes("记忆架构")));
+        assert.ok(!candidates.some(({ content }) => /apiVersion|kind: Pod|nginx/.test(content)));
+        return { translations: [], untranslated: [] };
+      }
     };
     const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
       recordPipelineSuccess: async () => { success = true; },
@@ -261,7 +265,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     await pipeline.process({ path: "Clippings/Memory.md", basename: "Memory" }, (...event) => progress.push(event));
     assert.equal(success, true);
     assert.ok(written.includes("记忆架构"));
-    assert.ok(written.includes(yaml), "a failed batch keeps its original text");
+    assert.ok(written.includes("# 1. 初始化\n" + yaml), "a failed batch keeps the code and comment numbering");
     assert.ok(progress.some(([step, status]) => step === "文章样式梳理" && status === "completed"));
     assert.ok(progress.every(([, , info]) => !String(info ?? "").includes("未确认")));
     assert.ok(progress.some(([step, status, info]) => step === "整理标题结构" && status === "skipped" && /模型调用失败/.test(info)));
@@ -274,6 +278,52 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     assert.match(notices[0], /待检查：.*标题结构模型调用失败.*1 批模型确认失败/);
   } finally {
     delete globalThis.knowflowNotices;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+}
+
+{
+  const intro = "The first paragraph between horizontal rules must survive organization.";
+  const body = ["---", "", intro, "", "---", "", "## **背景**", "", "### 这是**重点**", "",
+    "<!--", "## 1. 注释", "二、 不要处理", "-->", "", "后续正文。"].join("\n");
+  const original = "---\n分类: 原分类\n阅读价值: 2\ntags:\n  - old\n简要描述: 原描述\n---\n\n" + body;
+  const current = "---\n阅读价值: 2\ntags:\n  - old\n  - manual\n简要描述: 手动修改\n---\n\n" + body;
+  let written;
+  let headingInput;
+  let translationInput;
+  const previousWindow = globalThis.window;
+  globalThis.window = { moment: () => ({ format: () => "2026-10-22" }) };
+  try {
+    const app = { vault: {
+      read: async () => original,
+      getAbstractFileByPath: () => null,
+      process: async (_file, transform) => { written = transform(current); },
+      adapter: { exists: async () => false }
+    } };
+    const ai = {
+      restoreHeadingStructure: async (_title, input) => { headingInput = input.text; return []; },
+      translateEnglishParagraphs: async (_title, candidates) => {
+        translationInput = candidates.map(({ content }) => content);
+        return { translations: [], untranslated: [] };
+      },
+      proposeNoteProperties: async () => ({
+        description: "模型生成", category: "人工智能", tags: ["ai"], readingValue: 5
+      })
+    };
+    const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
+      recordPipelineSuccess: async () => {},
+      setPipelineStatus: async (status) => { assert.fail(status.error); }
+    }, ai, { runExclusive: async (_path, operation) => operation() });
+    await pipeline.process({ path: "Clippings/Rules.md", basename: "Rules" });
+    assert.ok(headingInput.includes("## **背景**") && headingInput.includes("### 这是**重点**"));
+    assert.ok(translationInput.includes(intro), "horizontal rules in the body do not hide the first paragraph");
+    assert.ok(written.endsWith("\n\n" + body + "\n"), "both rules, the paragraph, emphasis and comment survive writeback");
+    assert.match(written, /简要描述: 手动修改/);
+    assert.match(written, /tags:\n  - old\n  - manual/);
+    assert.doesNotMatch(written, /分类:|模型生成|  - ai\n/);
+    assert.match(written, /阅读价值: 5/, "other properties still update");
+  } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   }
@@ -323,7 +373,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
 }
 
 {
-  const titles = ["甲标题", "乙标题", "丙标题", "丁标题", "戊标题"];
+  const titles = ["甲标题", "乙标题", "丙标题", "丁标题", "戊标题", "己标题", "庚标题", "辛标题", "壬标题"];
   const blocks = titles.map((_title, index) => ["apiVersion: v1", "kind: Pod", "metadata:", `  name: pod-${index}`].join("\n"));
   const body = [
     "这篇笔记已经有足够长的正文，用来通过最短长度检查。",
@@ -345,6 +395,8 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
   let inFlight = 0;
   let maxInFlight = 0;
   let headingInput;
+  const progress = [];
+  globalThis.knowflowNotices = [];
   try {
     let written = "";
     const app = { vault: {
@@ -360,6 +412,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
           const [line, text] = row.split("|");
           if (titles.includes(text)) return [{ type: "format", line: Number(line), text, level: 3 }];
           if (text === "一、背景" || text === "二、做法") return [{ type: "format", line: Number(line), text, level: 2 }];
+          if (text === "背景说明。") return [{ type: "format", line: Number(line), text: "改写的说明", level: 2 }];
           return [];
         });
       },
@@ -372,11 +425,15 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
       },
       translateEnglishParagraphs: async () => ({ translations: [], untranslated: [] })
     };
-    const pipeline = new ClippingPipeline(app, { templatePath: "" }, {
+    const pipeline = new ClippingPipeline(app, { templatePath: "", stripHeadingNumbers: true }, {
       recordPipelineSuccess: async () => {},
       setPipelineStatus: async (status) => { assert.fail(status.error); }
     }, ai, { runExclusive: async (_path, operation) => operation() });
-    await pipeline.process({ path: "Clippings/Batches.md", basename: "Batches" });
+    await pipeline.process({ path: "Clippings/Batches.md", basename: "Batches" }, (...event) => progress.push(event));
+    assert.ok(progress.some(([step, status, info]) => step === "整理标题结构" && status === "completed"
+      && /调整了 11 处标题.*1 处标题修改未能确认/.test(info)));
+    assert.match(globalThis.knowflowNotices[0], /调整了 11 处标题。待检查：1 处标题修改未能确认，已跳过/);
+    assert.ok(written.includes("背景说明。") && !written.includes("改写的说明"));
     assert.match(headingInput, /\|一、背景\n/, "Chinese section numbers are still visible when headings are judged");
     assert.match(headingInput, /\|\[疑似代码\]/, "unfenced code is hidden from the heading step");
     assert.ok(maxInFlight > 1, "formatting batches should run together");
@@ -386,6 +443,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     for (const title of titles) assert.ok(written.includes(`### ${title}`), title);
     for (const block of blocks) assert.ok(written.includes("```yaml\n" + block + "\n```"));
   } finally {
+    delete globalThis.knowflowNotices;
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   }
@@ -475,8 +533,8 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     }, { runExclusive: async (_path, operation) => operation() }).process(
       { path: "Clippings/Memory.md", basename: "Memory" }
     );
-    assert.match(written, /简要描述:\n/);
-    assert.doesNotMatch(written, /已有描述/);
+    assert.match(written, /简要描述: "已有描述"/);
+    assert.doesNotMatch(written, /简要描述:\n/);
     assert.match(written, /阅读价值: 2/);
 
     await new ClippingPipeline(keeping, { templatePath: "" }, {

@@ -7,6 +7,8 @@ const { outputFiles } = await esbuild.build({
     contents: `
       export { TFile } from "obsidian";
       export { AiService } from "./src/services/ai/ai-service";
+      export { articleEditTargets } from "./src/services/chat/article-edit-chat";
+      export { prepareTargetEdits, commitNoteEdits } from "./src/services/core/note-edits";
       export { AiTransport, InvalidAiJsonError } from "./src/services/ai/ai-transport";
       export { prepareSummarySource } from "./src/services/ai/summary-source";
       export { SummaryNoteService } from "./src/services/learning/summary-note-service";
@@ -53,7 +55,8 @@ const { outputFiles } = await esbuild.build({
     }
   }]
 });
-const { TFile, SkillStore, NoteOperationCoordinator, readLegacyRepairSkill, prepareArticleForAi, ArticleFreshness, renderFreshnessReview, SkillRunner, rankRelevantNotes, AiService, AiTransport, InvalidAiJsonError, prepareSummarySource, SummaryNoteService, findPublicEvidence, resolveDeepSeekSearchKey } =
+const { articleEditTargets, prepareTargetEdits, commitNoteEdits,
+  TFile, SkillStore, NoteOperationCoordinator, readLegacyRepairSkill, prepareArticleForAi, ArticleFreshness, renderFreshnessReview, SkillRunner, rankRelevantNotes, AiService, AiTransport, InvalidAiJsonError, prepareSummarySource, SummaryNoteService, findPublicEvidence, resolveDeepSeekSearchKey } =
   await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
 
 const files = new Map();
@@ -84,6 +87,7 @@ const skills = new SkillStore(vault);
 const ops = new NoteOperationCoordinator();
 const runner = new SkillRunner(skills);
 assert.equal(await skills.read("article-freshness"), null);
+assert.equal(await runner.clippingOverride(), null, "no override when the vault has no clipping rules");
 await assert.rejects(() => skills.read("../note"), /Skill 名称/);
 await vault.create("skills/article-freshness/SKILL.md", '---\nname: "article-freshness"\ndescription: "Check facts"\n---\n\n优先检查版本限制。\n');
 assert.equal(await skills.read("article-freshness"), "优先检查版本限制。");
@@ -100,6 +104,7 @@ const currentClipping = await clippingRunner.run("clipping-update", (instruction
 assert.match(currentClipping, /笔记属性/);
 assert.match(currentClipping, /保留图注。/);
 assert.doesNotMatch(currentClipping, /禁止：\n- 改写代码/);
+assert.equal(await clippingRunner.clippingOverride(), "保留图注。", "the custom vault rule wins over the legacy file");
 
 const original = [
   "---", "rating: 3", "---", "", "默认版本是 v1。", "", "默认限制为 50。", "",
@@ -884,6 +889,88 @@ assert.match(retiredText, /\*\*已删除\*\*/);
     assert.equal(JSON.parse(bodies.at(-1).messages.at(-1).content).article, selectedNote);
     await editing.proposeArticleEdits("格式化这段代码", selectedNote, () => {}, undefined, [{ text: selectedBody }]);
     assert.equal(JSON.parse(bodies.at(-1).messages.at(-1).content).article, selectedBody);
+    const fence = String.fromCharCode(96).repeat(3);
+    const raw = "int\u00a0n=1;";
+    const codeNote = ["正文。", fence + "text", raw, fence, fence + "cpp", raw, fence].join("\r\n");
+    const normalized = codeNote.replace(/\r\n/g, "\n");
+    const targets = [normalized.indexOf(raw), normalized.lastIndexOf(raw)].map((start) => ({ start, text: raw, codeBlock: true }));
+    const propose = (edits) => {
+      answer = JSON.stringify({ edits });
+      return editing.proposeArticleEdits("格式化所有代码段", codeNote, () => {}, undefined, targets);
+    };
+    const changed = { id: "code-2", language: "cpp", content: "int n = 1;" };
+    const keep = { id: "code-1", keep: true };
+    const numbered = await propose([changed, keep]);
+    const request = JSON.parse(bodies.at(-1).messages.at(-1).content);
+    assert.deepEqual(request.blocks, [
+      { id: "code-1", type: "code", language: "text", content: raw },
+      { id: "code-2", type: "code", language: "cpp", content: raw }
+    ]);
+    assert.equal(request.article, undefined);
+    assert.doesNotMatch(JSON.stringify(request), /anchor|正文。/);
+    assert.deepEqual(numbered, { byId: true, truncated: false, edits: [null, { content: changed.content, language: "cpp" }] });
+    for (const invalid of [
+      [changed], [changed, changed], [changed, { id: "code-3", keep: true }],
+      [keep, { ...changed, content: " " }], [keep, { ...changed, content: fence + "cpp\ncode\n" + fence }],
+      [{ op: "replace", anchor: raw, text: "unscoped" }, changed]
+    ]) {
+      assert.equal((await propose(invalid)).edits, null, "invalid numbered edits must not fall back to a global search");
+    }
+    const many = Array.from({ length: 9 }, (_, i) => [fence, "print(" + i + ")", fence].join("\n")).join("\n");
+    const manyTargets = Array.from({ length: 9 }, (_, i) => {
+      const text = "print(" + i + ")";
+      return { start: many.indexOf(text), text, codeBlock: true };
+    });
+    const seenBatches = [];
+    const defaultRequest = globalThis.knowflowRequest;
+    globalThis.knowflowRequest = async ({ body }) => {
+      const { blocks } = JSON.parse(JSON.parse(body).messages.at(-1).content);
+      seenBatches.push(blocks.map(({ id }) => id));
+      const edits = blocks.map(({ id, content }) => ({ id, content: "# test\n" + content }));
+      return toResponse({ edits });
+    };
+    const manyChanges = await editing.proposeArticleEdits("为所有代码块加注释", many, undefined, undefined, manyTargets);
+    assert.deepEqual(seenBatches.map((ids) => ids.length), [8, 1]);
+    assert.deepEqual(seenBatches[1], ["code-9"]);
+    assert.equal(manyChanges.edits.length, 9);
+    assert.equal(manyChanges.edits[8].content, "# test\nprint(8)");
+    globalThis.knowflowRequest = defaultRequest;
+    const mixed = ["## 标题", "重复。", "", "- 第一项", "- 第二项", "", "重复。", "", "这一段过时。", "", "介绍。", "",
+      fence + "cpp", "int x=1;", fence].join("\r\n");
+    const instruction = "修改标题、列表、第二处重复的段落和示例，删除过时段落，在介绍后补充说明";
+    const located = articleEditTargets(mixed, instruction);
+    const proposeMixed = async (edits) => {
+      answer = JSON.stringify({ edits });
+      return editing.proposeArticleEdits(instruction, mixed, () => {}, undefined, located.targets);
+    };
+    const beforeMixed = bodies.length;
+    const mixedEdits = [
+      { id: "code-7", content: "int x = 1;" },
+      { id: "paragraph-6", op: "insert", at: "after", content: "补充说明。" },
+      { id: "paragraph-5", op: "delete" },
+      { id: "paragraph-4", content: "改过了。" },
+      { id: "list-3", op: "replace", content: "- 第一项\n- 新的一项" },
+      { id: "heading-1", op: "replace", content: "# 新标题" }
+    ];
+    const mixedReply = await proposeMixed(mixedEdits);
+    assert.equal(bodies.length, beforeMixed + 1, "the model chooses all prose and code edits in one request");
+    assert.equal(mixedReply.byId, true);
+    assert.equal(mixedReply.edits[1], null, "the model need not echo untouched blocks");
+    const prepared = prepareTargetEdits(mixed, located.targets, mixedReply.edits);
+    assert.deepEqual(prepared.rejected, []);
+    const written = commitNoteEdits(mixed, prepared.items, new Set(prepared.items.keys()));
+    assert.equal(written.written.length, 6);
+    assert.equal(written.content, mixed.replace("## 标题", "## 新标题").replace("第二项", "新的一项")
+      .replace("重复。\r\n\r\n这一段过时。\r\n\r\n", "改过了。\r\n\r\n").replace("介绍。", "介绍。\r\n\r\n补充说明。")
+      .replace("int x=1;", "int x = 1;"));
+    const stale = mixed.replace("介绍。", "介绍。刚刚编辑过。");
+    const skipped = commitNoteEdits(stale, prepared.items, new Set([4]));
+    assert.equal(skipped.content, stale);
+    assert.equal(skipped.skipped.length, 1);
+    for (const bad of [
+      { id: "paragraph-9", op: "delete" }, { id: "paragraph-4", op: "insert", content: "缺少位置" },
+      { id: "code-7", op: "delete" }, { id: "list-3", op: "unknown", content: "改动" }
+    ]) assert.equal((await proposeMixed([bad])).edits, null);
     const code = "```c\nstruct vb2_queue { int type; };\n```";
     const codeEdits = [
       { op: "replace", anchor: "结构体。", text: code },
@@ -922,7 +1009,7 @@ assert.match(retiredText, /\*\*已删除\*\*/);
 }
 
 {
-  // Clipping passes its own instructions, but the article-translation skill (including a vault override) still applies.
+  // The article-translation skill (including a vault override) applies; clipping no longer injects its own skill text.
   const seen = [];
   globalThis.knowflowRequest = async ({ body }) => {
     seen.push(JSON.parse(body).messages[0].content);
@@ -932,12 +1019,10 @@ assert.match(retiredText, /\*\*已删除\*\*/);
     read: async (name) => name === "article-translation" ? "自定义翻译规则：保留缩写。" : null
   }));
   const paragraphs = [{ id: "translation-1", type: "english-paragraph", startLine: 0, endLine: 0, content: "Distributed systems are difficult because components fail." }];
-  await translating.translateEnglishParagraphs("T", paragraphs, "剪藏整理规则：只整理结构。");
-  assert.ok(seen[0].includes("自定义翻译规则：保留缩写。"), "clipping translation must load the article-translation skill");
-  assert.ok(seen[0].includes("剪藏整理规则：只整理结构。"), "clipping instructions must still be sent");
-  assert.ok(seen[0].includes('"action": "skip"'), "the translation format must document the skip shape");
   await translating.translateEnglishParagraphs("T", paragraphs);
-  assert.ok(seen[1].includes("自定义翻译规则：保留缩写。"));
+  assert.ok(seen[0].includes("自定义翻译规则：保留缩写。"), "translation must load the article-translation skill");
+  assert.ok(!seen[0].includes("剪藏整理规则"), "the clipping skill is not re-sent to translation");
+  assert.ok(seen[0].includes('"action": "skip"'), "the translation format must document the skip shape");
 }
 
 {
@@ -949,10 +1034,10 @@ assert.match(retiredText, /\*\*已删除\*\*/);
   };
   const formatting = new AiService({ summaryModel: model, taskModel: model }, runner);
   const candidate = { id: "code-1", type: "fenced-code", content: "x = 1", before: "", after: "", needsReformat: false };
-  await formatting.confirmFormatting([candidate], "剪藏整理规则");
+  await formatting.confirmFormatting([candidate]);
   assert.ok(!seen[0].includes("标题结构与图注"), "headings are judged by their own request, not by code confirmation");
   assert.ok(seen[0].includes("只有确认是网页行号时才去掉行首数字"), "clipping formatting must embed the code rules");
-  assert.match(seen[0], /可一并修正明显错误，也可按上下文调整 Python 三引号字符串/);
+  assert.match(seen[0], /将分隔和缩进用的不换行空格换成普通空格/);
 
 }
 
@@ -1111,6 +1196,19 @@ try {
   assert.deepEqual(previews, ["核心观点", "核心观点\n\n- 一条", '核心观点\n\n- 一条"观点"。']);
   assert.equal(streamed.summary, previews.at(-1));
   assert.equal(streamed.briefDescription, undefined);
+
+  const longSummary = "完整摘要正文。".repeat(250);
+  const reasoning = ["旧的思考".repeat(600), "😀" + "新".repeat(1199)];
+  const deltas = [...reasoning.map((reasoning_content) => ({ reasoning_content })), { content: JSON.stringify({ summary: longSummary }) }];
+  globalThis.fetch = async () => new Response(
+    deltas.map((delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`).join("") + "data: [DONE]\n\n"
+  );
+  const states = [];
+  const longResult = await ai.summarizeStream(file.path, file.basename, scenarios, (state) => states.push(state));
+  assert.ok(states.every((state) => state.reasoning.length <= 1200));
+  assert.equal(states[1].reasoning, "新".repeat(1199), "the tail never begins with half an emoji");
+  assert.deepEqual(states.at(-1), { content: longSummary, reasoning: "" });
+  assert.equal(longResult.summary, longSummary, "the preview limit only applies to reasoning");
 
   summaryRequests.length = 0;
   let streamInput;

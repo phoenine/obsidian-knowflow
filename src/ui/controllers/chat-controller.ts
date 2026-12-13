@@ -6,9 +6,10 @@ import { prepareArticleForAi } from "../../services/clipping/managed-content";
 import { freshnessSelectionMatches, parseArticleUpdateReply, parseFreshnessRequest, renderFreshnessApplied, renderFreshnessCommit, renderFreshnessReview } from "../../services/chat/freshness-chat";
 import { parseCodeFormatApply } from "../../services/chat/code-format-chat";
 import { articleEditPreviewRequest, articleEditTargets, chatEdits, groupArticleEditPreview, isArticleEditQuestion, isArticleEditRequest, isEditOfferAccepted, renderArticleEditResult, renderArticleEditReview } from "../../services/chat/article-edit-chat";
-import { commitNoteEdits, type EditItem, type NoteEditTarget } from "../../services/core/note-edits";
+import { commitNoteEdits, prepareTargetEdits, type EditItem, type NoteEditTarget } from "../../services/core/note-edits";
 import type { FreshnessReview } from "../../services/learning/article-freshness";
 import { resolveDeepSeekSearchKey } from "../../services/search/public-evidence";
+import { detectHighlightRequest, stripHighlights, type HighlightAction } from "../../services/chat/mechanical-edits";
 import { t } from "../../i18n";
 
 interface PendingFreshnessReview {
@@ -24,12 +25,22 @@ interface PendingArticleEdit {
   messageId: string;
 }
 
+interface PendingHighlight {
+  file: TFile;
+  snapshot: string;
+  messageId: string;
+  /** The preview already computed this; reuse it instead of scanning the note again on confirm. */
+  result: { content: string; removed: number };
+}
+
 export class ChatController {
   activeThread: ChatThread | null = null;
   private pendingFreshness = new WeakMap<ChatThread, PendingFreshnessReview>();
   private pendingArticleEdit = new WeakMap<ChatThread, PendingArticleEdit>();
   /** An answer that ends by asking whether to put it into the article. */
   private pendingEditOffer = new WeakMap<ChatThread, string>();
+  /** A staged highlight strip waiting for "更新" / "不用". */
+  private pendingHighlight = new WeakMap<ChatThread, PendingHighlight>();
 
   constructor(
     private app: App,
@@ -267,6 +278,7 @@ export class ChatController {
     const freshness = this.pendingFreshness.get(thread);
     if ((freshness?.messageId === message.id && !freshness.awaitingValidNumber)
       || this.pendingArticleEdit.get(thread)?.messageId === message.id
+      || this.pendingHighlight.get(thread)?.messageId === message.id
       || (this.pendingEditOffer.get(thread) === message.id && message.content.trim())) {
       return [
         { label: t("freshnessUpdateChoice"), reply: "更新" },
@@ -348,6 +360,23 @@ export class ChatController {
       message.kind = "article-edit";
       return t("freshnessUnchanged");
     }
+    // Local mechanical edits (highlight stripping) never reach the model.
+    const highlightPending = this.pendingHighlight.get(thread);
+    const highlightReply = highlightPending && thread.messages.at(-3)?.id === highlightPending.messageId
+      ? parseArticleUpdateReply(question) : null;
+    if (highlightPending && !highlightReply) this.pendingHighlight.delete(thread);
+    if (highlightReply && highlightPending) {
+      if (highlightReply === "decline") {
+        this.pendingHighlight.delete(thread);
+        message.kind = "article-edit";
+        return t("freshnessUnchanged");
+      }
+      return this.applyHighlightStrip(thread, highlightPending, file, message, refreshMessage);
+    }
+    const highlightRequest = detectHighlightRequest(instruction);
+    if (highlightRequest) {
+      return this.handleHighlightEdit(thread, file, message, refreshMessage, highlightRequest, previewRequest !== null);
+    }
     let request = isArticleEditRequest(instruction);
     if (offerIsCurrent && isEditOfferAccepted(question)) {
       instruction = "按上一轮回答的具体建议补充文章。已有草稿就使用草稿。";
@@ -400,12 +429,15 @@ export class ChatController {
       content,
       onReasoning,
       this.previousAnswer(thread, message.id),
-      located.targets
+      located.targets,
+      located.truncated
     );
-    if (!proposal.edits) return t("articleEditInvalid");
-    const prepared = chatEdits(content, proposal.edits, located.targets);
+    if (!proposal.edits) return t(proposal.byId && located.targets.every((target) => target.codeBlock) ? "codeEditInvalid" : "articleEditInvalid");
+    const prepared = proposal.byId
+      ? prepareTargetEdits(content, located.targets, proposal.edits)
+      : chatEdits(content, proposal.edits, located.targets);
     if (!prepared.items.length) {
-      if (!prepared.rejected.length) return t("articleEditNone");
+      if (!prepared.rejected.length) return t(proposal.truncated ? "articleEditMissingLong" : "articleEditNone");
       if (proposal.truncated && prepared.rejected.some((item) => item.reason === "missing")) return t("articleEditMissingLong");
       const reason = prepared.rejected[0]?.reason;
       if (reason === "ambiguous") return t("articleEditAmbiguous");
@@ -421,6 +453,55 @@ export class ChatController {
     const items = groupArticleEditPreview(prepared.items);
     this.pendingArticleEdit.set(thread, { file, items, messageId: message.id });
     return renderArticleEditReview(items);
+  }
+
+  private async handleHighlightEdit(
+    thread: ChatThread,
+    file: TFile | null,
+    message: ChatMessage,
+    refreshMessage: () => void,
+    action: HighlightAction,
+    preview: boolean
+  ): Promise<string> {
+    message.kind = "article-edit";
+    if (!file || file.extension !== "md" || file.path !== thread.filePath
+      || this.app.vault.getAbstractFileByPath(file.path) !== file) {
+      return t("editArticleFirst");
+    }
+    const progress = (stage: string) => { message.content = stage; refreshMessage(); };
+    progress(t("readingArticle"));
+    const content = await this.app.vault.read(file);
+    const stripped = stripHighlights(content);
+    if (action === "count") {
+      return stripped.removed ? t("highlightCount", { count: stripped.removed }) : t("highlightNone");
+    }
+    if (!stripped.removed) return t("highlightNone");
+    const pending = { file, snapshot: content, messageId: message.id, result: stripped };
+    if (preview) {
+      this.pendingHighlight.set(thread, pending);
+      return t("highlightPreview", { count: stripped.removed });
+    }
+    return this.applyHighlightStrip(thread, pending, file, message, refreshMessage);
+  }
+
+  private async applyHighlightStrip(
+    thread: ChatThread,
+    pending: PendingHighlight,
+    file: TFile | null,
+    message: ChatMessage,
+    refreshMessage: () => void
+  ): Promise<string> {
+    if (!file || file !== pending.file || !this.canEdit(thread, pending.file)) return t("editArticleFirst");
+    const progress = (stage: string) => { message.content = stage; refreshMessage(); };
+    progress(t("updatingArticle"));
+    let changed = false;
+    await this.app.vault.process(pending.file, (latest) => {
+      if (latest !== pending.snapshot) { changed = true; return latest; }
+      return pending.result.content;
+    });
+    this.pendingHighlight.delete(thread);
+    if (changed) return t("highlightChanged");
+    return pending.result.removed ? t("highlightRemoved", { count: pending.result.removed }) : t("highlightNone");
   }
 
   private async applyArticleEdit(

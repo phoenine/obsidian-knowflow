@@ -1,5 +1,5 @@
 import { t } from "../../i18n";
-import { prepareChatEdits, type EditCommit, type EditItem, type EditSkipReason, type NoteEdit, type NoteEditTarget } from "../core/note-edits";
+import { articleBlocks, codeBlockLanguage, prepareChatEdits, type EditCommit, type EditItem, type EditSkipReason, type NoteEdit, type NoteEditTarget } from "../core/note-edits";
 import { CODE_BLOCK_ORDINAL, CODE_EDIT_REQUEST, locateCodeBlocks, parseCodeFormatRequest, parseOrdinal } from "./code-format-chat";
 import { protectedLineIndices, protectedRanges } from "../clipping/protected-markdown";
 
@@ -74,8 +74,56 @@ export function articleForEdit(article: string, instruction: string): { text: st
   return { text: parts.join("\n\n[...]\n\n"), truncated: true };
 }
 
+/** Select whole blocks. Send a single ordered excerpt so the model can choose which ones to edit. */
+function articleContext(blocks: NoteEditTarget[], instruction: string) {
+  const cost = (block: NoteEditTarget) => block.text.length + 48;
+  if (!blocks.length) return { error: t("articleEditNone") };
+  if (blocks.reduce((n, block) => n + cost(block), 0) <= ARTICLE_EDIT_CHARS) return { targets: blocks };
+  const chosen = new Set<number>();
+  let budget = ARTICLE_EDIT_CHARS;
+  const add = (index: number) => {
+    const block = blocks[index];
+    if (!block || chosen.has(index) || cost(block) > budget) return;
+    chosen.add(index);
+    budget -= cost(block);
+  };
+  const quotes = [...instruction.matchAll(/[「“"'\x60]([^」”"'\x60\n]{1,180})[」”"'\x60]/g)].map((hit) => hit[1]);
+  // An oversized paragraph cannot be sent as a whole replacement. Scope the
+  // existing selection editor to the quoted passage instead of replacing a cut-off block.
+  for (const quote of quotes) {
+    const hits = blocks.filter((block) => block.text.includes(quote));
+    if (hits.length !== 1 || hits[0].kind !== "paragraph" || cost(hits[0]) <= ARTICLE_EDIT_CHARS) continue;
+    const block = hits[0];
+    const at = block.text.indexOf(quote);
+    if (block.text.indexOf(quote, at + 1) !== -1) return { error: t("articleEditAmbiguous") };
+    const from = Math.max(0, at - 1200);
+    return { targets: [{ start: block.start + from, text: block.text.slice(from, at + quote.length + 1200) }], truncated: true };
+  }
+  let heading = -1;
+  const matches: number[] = [];
+  blocks.forEach((block, index) => {
+    if (block.kind === "heading") heading = index;
+    const title = block.kind === "heading" && block.text.replace(/^#+\s*/, "").trim();
+    if (quotes.some((quote) => block.text.includes(quote)) || (title && instruction.includes(title))) {
+      add(index);
+      add(heading);
+      matches.push(index);
+    }
+  });
+  for (const index of matches) {
+    add(index + 1);
+    add(index - 1);
+    add(index + 2);
+  }
+  add(0);
+  add(blocks.length - 1);
+  blocks.forEach((_, index) => add(index));
+  const targets = blocks.filter((_, index) => chosen.has(index));
+  return targets.length ? { targets, truncated: true } : { error: t("articleEditMissingLong") };
+}
+
 export function articleEditTargets(article: string, instruction: string, selection?: NoteEditTarget):
-  { targets: NoteEditTarget[] } | { error: string } {
+  { targets: NoteEditTarget[]; truncated?: boolean } | { error: string } {
   const markdown = article.replace(/\r\n/g, "\n");
   const lines = markdown.split("\n");
   const ranges = protectedRanges(lines);
@@ -114,7 +162,7 @@ export function articleEditTargets(article: string, instruction: string, selecti
   const ordinal = CODE_BLOCK_ORDINAL.exec(instruction);
   const formatClause = ordinal
     ? instruction.slice(0, ordinal.index + ordinal[0].length)
-    : instruction.split(/[，,；;。]|并且|顺便/)[0].replace(/(代码(?:块|片段)?)[里中](?:面)?的?(?:错误|问题|bug).*$/i, "$1");
+    : instruction.split(/[，,；;。]|并且|并同步|顺便/)[0].replace(/(代码(?:块|段|片段)?)[里中](?:面)?的?(?:错误|问题|bug).*$/i, "$1");
   const scope = parseCodeFormatRequest(formatClause);
   if (ordinal || scope || DEICTIC_CODE.test(instruction)) {
     const section = matched ? undefined : (DEICTIC_CODE.test(instruction) ? undefined : scope?.section);
@@ -132,13 +180,27 @@ export function articleEditTargets(article: string, instruction: string, selecti
     }
     if (!blocks.length) return { error: t("codeFormatEmpty") };
     if (index === undefined && DEICTIC_CODE.test(instruction) && blocks.length > 1) return { error: t("articleEditSelectCode") };
-    return { targets: blocks.map(({ candidate }) => ({ start: offsets[candidate.startLine + 1], text: candidate.content, codeBlock: true })) };
+    const targets = blocks.map(({ candidate }) => ({ start: offsets[candidate.startLine + 1], text: candidate.content, codeBlock: true }));
+    // For a joint request, include adjacent prose but never widen the set of requested code blocks.
+    if (/(?:正文|段落|解释|说明|文字|列表|标题)/.test(instruction.slice(formatClause.length))) {
+      const selected = new Set(targets.map(({ start }) => start));
+      const all = articleBlocks(markdown);
+      const nearby = all.filter((block, i) => {
+        if (matched && (block.start < offsets[matched.index] || (next && block.start >= offsets[next.index]))) return false;
+        if (block.codeBlock) return selected.has(block.start);
+        if (block.kind === "heading" && selected.has(all[i - 1]?.start) && !selected.has(all[i + 1]?.start)) return false;
+        return selected.has(all[i - 1]?.start) || selected.has(all[i + 1]?.start);
+      });
+      return articleContext(nearby, instruction);
+    }
+    return { targets };
   }
-  if (!matched) return { targets: [] };
+  const blocks = articleBlocks(markdown);
   // A section can be the insertion reference without restricting edits to its body.
-  if (/^(?:请(?:帮我)?|帮我)?\s*(?:在|往|给).{0,100}(?:之前|前面|之后|后面|节后|节前)/.test(instruction)) return { targets: [] };
-  const start = offsets[matched.index];
-  return { targets: [{ start, text: markdown.slice(start, next ? offsets[next.index] : undefined) }] };
+  if (!matched || /^(?:请(?:帮我)?|帮我)?\s*(?:在|往|给).{0,100}(?:之前|前面|之后|后面|节后|节前)/.test(instruction)) {
+    return articleContext(blocks, instruction);
+  }
+  return articleContext(blocks.filter(({ start }) => start >= offsets[matched.index] && (!next || start < offsets[next.index])), instruction);
 }
 
 const SKIP_REASON = {
@@ -233,7 +295,11 @@ function readEdit(item: unknown): NoteEdit | null {
 }
 
 function renderEdit(edit: NoteEdit): string {
-  const label = edit.op === "insert" ? t("articleEditInsert") : edit.op === "delete" ? t("articleEditRemove") : t("articleEditReplace");
+  let label = edit.op === "insert" ? t("articleEditInsert") : edit.op === "delete" ? t("articleEditRemove") : t("articleEditReplace");
+  if (edit.language && edit.scope) {
+    const previous = codeBlockLanguage(edit.scope.snapshot, edit.scope.start);
+    label += " · " + (previous || "∅") + " → " + edit.language;
+  }
   const parts = [label, `**原文**\n\n${fenced(preview(edit.anchor))}`];
   if (edit.op === "delete") parts.push(`**修改后**\n\n${t("articleEditDelete")}`);
   else parts.push(`**修改后**\n\n${fenced(preview(edit.text ?? ""))}`);

@@ -34,6 +34,8 @@ export interface KnowFlowSettings {
   dailyReviewQuestionCap: number;
   /** When true, freshness checks search claims the model could not judge, and chat may search public facts. */
   deepseekSearchEnabled: boolean;
+  /** When true, clipping removes the number before each heading and leaves renumbering to another plugin. */
+  stripHeadingNumbers: boolean;
   language: "zh" | "en";
 }
 

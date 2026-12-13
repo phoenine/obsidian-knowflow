@@ -54,6 +54,10 @@ export function renderClippingView(root: HTMLElement, props: ClippingViewProps):
 }
 
 export function renderSummaryCard(content: HTMLElement, props: SummaryCardProps, summary = section(content, "kf-summary")): void {
+  renderSummaryContents(summary, props);
+}
+
+function renderSummaryContents(summary: HTMLElement, props: SummaryCardProps): void {
   summary.empty();
   // A fixed minimum replaces the flex item's content-based minimum, so a long
   // stream would paint past the border. Keep the reserved height, but never
@@ -163,7 +167,28 @@ export function renderSummaryCard(content: HTMLElement, props: SummaryCardProps,
   }
 }
 
-export function updateStreamingReasoning(
+/** Rebuild only the card when the stream changes phase. Otherwise keep the existing text nodes. */
+export function updateSummaryPreview(card: HTMLElement, props: SummaryCardProps): void {
+  if (props.streamingText) {
+    const text = card.querySelector<HTMLElement>(".kf-streaming-text");
+    if (text) {
+      text.textContent = props.streamingText;
+      return;
+    }
+  } else if (props.streamingReasoning) {
+    const history = card.querySelector<HTMLElement>(".kf-streaming-reasoning-history");
+    const latest = card.querySelector<HTMLElement>(".kf-streaming-reasoning-latest");
+    if (history && latest) {
+      updateStreamingReasoning(history, latest, props.streamingReasoning);
+      return;
+    }
+  } else {
+    return;
+  }
+  renderSummaryContents(card, props);
+}
+
+function updateStreamingReasoning(
   historyEl: HTMLElement,
   latestEl: HTMLElement,
   reasoning: string

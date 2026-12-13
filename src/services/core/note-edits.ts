@@ -15,9 +15,23 @@ export interface NoteEdit {
   paragraph?: string;
   stack?: boolean;
   scope?: NoteEditTarget & { snapshot: string };
+  /** A highlight label for an otherwise unlabelled whole code block. */
+  language?: string;
 }
 
-export interface NoteEditTarget { start: number; text: string; codeBlock?: boolean }
+export interface NoteEditTarget {
+  start: number;
+  text: string;
+  codeBlock?: boolean;
+  /** Set for whole blocks in an article, absent for a selection or an explicit code request. */
+  kind?: "heading" | "paragraph" | "list" | "code";
+}
+export interface TargetChange {
+  op?: NoteEdit["op"];
+  at?: NoteEdit["at"];
+  content: string;
+  language?: string;
+}
 
 export interface EditItem {
   edits: NoteEdit[];
@@ -91,6 +105,48 @@ export function prepareChatEdits(
   return { items, rejected };
 }
 
+function openingLine(markdown: string, bodyStart: number): string {
+  return markdown.slice(markdown.lastIndexOf("\n", bodyStart - 2) + 1, bodyStart - 1);
+}
+
+export function codeBlockLanguage(markdown: string, bodyStart: number): string {
+  return openingLine(markdown, bodyStart).replace(/^ {0,3}(?:\x60{3,}|~{3,})/, "").trim();
+}
+
+// Only add syntax highlighting. Arbitrary fence labels can invoke Obsidian plugins.
+const HIGHLIGHT_LANGUAGE = /^(?:c|cpp|csharp|cs|java|kotlin|scala|go|rust|swift|dart|python|py|ruby|php|javascript|js|typescript|ts|jsx|tsx|html|css|scss|xml|sql|bash|sh|shell|powershell|lua|r|json|yaml|toml|ini|diff|dockerfile|makefile)$/;
+
+/** Changes have already been sorted by request ID. Never search other blocks for the same body. */
+export function prepareTargetEdits(
+  original: string, targets: readonly NoteEditTarget[], changes: readonly (TargetChange | null)[]
+): ReturnType<typeof prepareChatEdits> {
+  const view = openNote(original);
+  const result: ReturnType<typeof prepareChatEdits> = { items: [], rejected: [] };
+  targets.forEach((target, index) => {
+    const change = changes[index];
+    if (!change || (!target.codeBlock && !target.kind)) return;
+    const op = change.op ?? "replace";
+    let text = change.content.replace(/\r\n/g, "\n");
+    let language: string | undefined;
+    if (target.codeBlock) {
+      if (op !== "replace") return;
+      const current = codeBlockLanguage(view.normalized, target.start);
+      const proposed = change.language?.trim().toLowerCase().replace(/^c\+\+$/, "cpp");
+      if (/^(?:text|plain|plaintext)?$/i.test(current) && proposed && HIGHLIGHT_LANGUAGE.test(proposed)) language = proposed;
+    }
+    if (target.kind === "heading" && op === "replace") {
+      const prefix = /^ {0,3}#{1,6}[ \t]+/;
+      text = (prefix.exec(target.text)?.[0] ?? "") + text.replace(prefix, "");
+    }
+    if (op === "replace" && !language && text === target.text) return;
+    const scope = { ...target, snapshot: view.normalized };
+    const edit = previewEdit(view, { op, at: change.at, anchor: target.text, text, language }, [scope]);
+    if ("reason" in edit) result.rejected.push({ index: result.items.length + result.rejected.length, reason: edit.reason });
+    else result.items.push({ edits: [edit] });
+  });
+  return result;
+}
+
 /** Locate every selected item against one copy of the note, then write the ones that still fit. */
 export function commitNoteEdits(original: string, items: EditItem[], selected: ReadonlySet<number>): EditCommit {
   const view = openNote(original);
@@ -159,6 +215,14 @@ export function anchorContext(original: string, anchor: string): { paragraph: st
   return { paragraph: paragraphAt(view, found.start, found.end).text, next: view.normalized[found.end] ?? "" };
 }
 
+// An indexed block can end directly before a list or fence without a blank line.
+function editParagraph(view: NoteView, edit: NoteEdit, found: FoundAnchor) {
+  if (edit.scope?.kind && edit.anchor === edit.scope.text) {
+    return { ...found, text: edit.anchor, unclosedFrom: undefined };
+  }
+  return paragraphAt(view, found.start, found.end);
+}
+
 function previewEdit(view: NoteView, edit: NoteEdit, scopes: NonNullable<NoteEdit["scope"]>[]): NoteEdit | { reason: EditSkipReason } {
   const matches = scopes.map((scope) => ({ scope, found: findAnchor(view, edit.anchor, scope) })).filter(({ found }) => found !== null);
   if (matches.length > 1) return { reason: "ambiguous" };
@@ -167,12 +231,12 @@ function previewEdit(view: NoteView, edit: NoteEdit, scopes: NonNullable<NoteEdi
   if (!found) return { reason: "missing" };
   if (Array.isArray(found)) return { reason: "ambiguous" };
   if (scoped) edit = { ...edit, scope: scoped.scope };
-  const paragraph = paragraphAt(view, found.start, found.end);
   if (edit.op === "insert") {
+    const paragraph = editParagraph(view, edit, found);
     const reason = checkInsert(view, paragraph, found, edit.at);
     return reason ? { reason } : { ...edit, paragraph: paragraph.text };
   }
-  if (edit.paragraph !== undefined && edit.paragraph !== paragraph.text) return { reason: "paragraph" };
+  if (edit.paragraph !== undefined && edit.paragraph !== editParagraph(view, edit, found).text) return { reason: "paragraph" };
   if (!preservesFences(view, found, edit.text ?? "")) return { reason: "protected" };
   return edit;
 }
@@ -181,7 +245,7 @@ function placeEdit(view: NoteView, edit: NoteEdit): { start: number; end: number
   const found = findAnchor(view, edit.anchor, edit.scope);
   if (!found) return { reason: "missing" };
   if (Array.isArray(found)) return { reason: "ambiguous" };
-  const paragraph = paragraphAt(view, found.start, found.end);
+  const paragraph = editParagraph(view, edit, found);
   if (edit.op === "insert") {
     const reason = checkInsert(view, paragraph, found, edit.at);
     if (reason) return { reason };
@@ -189,7 +253,21 @@ function placeEdit(view: NoteView, edit: NoteEdit): { start: number; end: number
   if (edit.paragraph !== undefined && edit.paragraph !== paragraph.text) return { reason: "paragraph" };
   const text = withNewline(edit.text ?? "", view.newline);
   if (edit.op !== "insert" && !preservesFences(view, found, edit.text ?? "")) return { reason: "protected" };
-  if (edit.op === "delete") return { start: found.originalStart, end: found.originalEnd, text: "" };
+  if (edit.op === "replace" && edit.scope?.codeBlock && edit.anchor === edit.scope.text) {
+    const opening = openingLine(view.normalized, found.start);
+    if (opening !== openingLine(edit.scope.snapshot, edit.scope.start)) return { reason: "paragraph" };
+    if (edit.language) {
+      const marker = /^ {0,3}(?:\x60{3,}|~{3,})/.exec(opening)?.[0];
+      if (!marker) return { reason: "protected" };
+      const start = view.map[found.start - 1 - opening.length + marker.length];
+      return { start, end: found.originalEnd, text: edit.language + view.newline + text };
+    }
+  }
+  if (edit.op === "delete") {
+    const gap = edit.scope?.kind && edit.anchor === edit.scope.text
+      ? /^\n(?:[ \t]*\n)?/.exec(view.normalized.slice(found.end))?.[0] : undefined;
+    return { start: found.originalStart, end: view.map[found.end + (gap?.length ?? 0)], text: "" };
+  }
   if (edit.op === "replace") return { start: found.originalStart, end: found.originalEnd, text };
   const gap = view.newline + view.newline;
   if (edit.at === "before") {
@@ -294,6 +372,10 @@ function findAnchor(view: NoteView, anchor: string, scope?: NoteEdit["scope"]): 
 }
 
 function scopePositions(markdown: string, scope: NoteEditTarget): number[] {
+  if (scope.kind) {
+    return articleBlocks(markdown).filter((target) => target.kind === scope.kind && target.text === scope.text)
+      .map(({ start }) => start);
+  }
   if (scope.codeBlock) {
     const lines = lineTable(markdown);
     return protectedRanges(lines.map(({ text }) => text)).flatMap(({ start, end, closed, marker }) => {
@@ -381,6 +463,44 @@ function lineTable(normalized: string): Array<{ start: number; end: number; text
     start = index + 1;
   }
   return lines.length ? lines : [{ start: 0, end: 0, text: "" }];
+}
+
+/** Offsets refer to the LF-normalized source, including any excluded metadata. */
+export function articleBlocks(markdown: string): NoteEditTarget[] {
+  const lines = lineTable(markdown);
+  const excluded = exclusionRanges(markdown);
+  const ranges = protectedRanges(lines.map((line) => line.text));
+  const protectedByStart = new Map(ranges.map((range) => [range.start, range]));
+  const targets: NoteEditTarget[] = [];
+  const list = /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+/;
+  let pending: NoteEditTarget | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const { text, start, end } = lines[i];
+    const range = protectedByStart.get(i);
+    const through = range ? lines[range.end].end : end;
+    const skip = excluded.some((item) => start < item.end && through > item.start);
+    if (range) {
+      pending = undefined;
+      if (!skip && range.closed && /^[\x60~]/.test(range.marker) && text.startsWith(range.marker)) {
+        const body = markdown.slice(end, lines[range.end].start - 1);
+        if (body.trim()) targets.push({ start: end, text: body, codeBlock: true, kind: "code" });
+      }
+      i = range.end;
+      continue;
+    }
+    if (skip || !text.trim()) {
+      pending = undefined;
+    } else if (HEADING.test(text)) {
+      targets.push({ start, text, kind: "heading" });
+      pending = undefined;
+    } else if (!pending || (pending.kind !== "list" && list.test(text))) {
+      pending = { start, text, kind: list.test(text) ? "list" : "paragraph" };
+      targets.push(pending);
+    } else {
+      pending.text = markdown.slice(pending.start, start + text.length);
+    }
+  }
+  return targets;
 }
 
 function exclusionRanges(normalized: string): Array<{ start: number; end: number }> {

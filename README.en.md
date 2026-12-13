@@ -294,7 +294,7 @@ Pure Markdown transforms and question selection stay separate from the Obsidian 
 - Open automatic organize, automatic summary, and automatic quiz generation.
 - Keep improving interaction and navigation checks inside a running Obsidian.
 
-The fuller product background and design boundaries are in the [product requirements](docs/product-requirements.md), currently written in Chinese.
+Implementation choices and boundaries are in [architecture and scope](docs/architecture.md), currently written in Chinese.
 
 ## License
 

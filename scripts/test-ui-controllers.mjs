@@ -54,6 +54,7 @@ function chatElement(tag = "div", props = {}, elements = []) {
     createSpan: (options) => chatElement("span", options, elements),
     createEl: (name, options) => chatElement(name, options, elements),
     querySelector: () => null, empty() {}, addClass() {}, setAttribute() {}, animate() {},
+    setText(value) { this.textContent = value; }, closest: () => null,
     addEventListener(event, callback) {
       listeners.set(event, [...(listeners.get(event) ?? []), callback]);
     },
@@ -234,6 +235,89 @@ function chatElement(tag = "div", props = {}, elements = []) {
   controller.getSummaryText(file);
   await new Promise(setImmediate);
   assert.equal(stateChanges.length, 4, "identical guide entries do not refresh the summary card");
+}
+
+{
+  const previousWindow = globalThis.window;
+  let nextTimer = 0;
+  const timers = new Map();
+  globalThis.window = {
+    setTimeout(callback, ms) {
+      assert.ok(ms >= 50 && ms <= 100);
+      timers.set(++nextTimer, callback);
+      return nextTimer;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval: () => 1,
+    requestAnimationFrame: () => 1
+  };
+  const paint = () => {
+    assert.equal(timers.size, 1, "a burst of deltas schedules one paint");
+    const [id, callback] = timers.entries().next().value;
+    timers.delete(id);
+    callback();
+  };
+  try {
+    const file = { path: "Articles/Stream.md", basename: "Stream", stat: { mtime: 1 } };
+    const context = { mode: "article-detail", activeFile: file, selectedPath: null };
+    let active = file;
+    let lookups = 0;
+    let renders = 0;
+    let emit, finish;
+    const app = { workspace: { getActiveFile: () => active }, vault: { read: async () => "正文" } };
+    const view = new KnowFlowSidebarView({ app }, {
+      router: { getContext() { lookups += 1; return context; } },
+      ai: { summarizeStream: (_path, _title, _content, onDelta) => new Promise((resolve) => {
+        emit = onDelta;
+        finish = resolve;
+      }) },
+      summaryNotes: { applySummary: async (_file, text) => text }
+    });
+    const root = chatElement();
+    const elements = [];
+    const card = chatElement("div", {}, elements);
+    card.empty = () => { elements.length = 0; };
+    card.querySelector = (selector) => elements.find((el) => el.props.cls === selector.slice(1)) ?? null;
+    root.querySelector = (selector) => selector === ".kf-summary" ? card : null;
+    view.containerEl = { children: [null, root] };
+    view.renderedContextKey = "article-detail:" + file.path;
+    view.renderArticleDetail = () => { renders += 1; };
+    view.finishAutoComposer = () => {};
+    const pending = view.ensureSummary(file, true);
+    await new Promise(setImmediate);
+    const initialLookups = lookups;
+    for (let i = 1; i <= 100; i++) emit({ content: "", reasoning: "思考" + i });
+    paint();
+    assert.equal(card.querySelector(".kf-streaming-reasoning-latest").textContent, "思考100");
+    for (let i = 1; i <= 100; i++) emit({ content: "正文" + i, reasoning: "" });
+    paint();
+    const preview = card.querySelector(".kf-streaming-text");
+    assert.equal(preview.textContent, "正文100");
+    assert.equal(card.querySelector(".kf-streaming-reasoning-latest"), null);
+    emit({ content: "正文101", reasoning: "" });
+    paint();
+    assert.equal(preview.textContent, "正文101", "reuse the mounted preview");
+    assert.equal(lookups, initialLookups, "deltas and paints never enumerate explorer items");
+    assert.equal(renders, 1, "switching stream phases only updates the summary card");
+
+    emit({ content: "上一页", reasoning: "" });
+    active = { path: "Articles/Other.md" };
+    paint();
+    assert.equal(preview.textContent, "正文101", "do not paint into a different article");
+    active = file;
+    view.renderedContextKey = "chat:thread";
+    emit({ content: "隐藏的预览", reasoning: "" });
+    assert.equal(timers.size, 0, "an offscreen article does not schedule work");
+    view.renderedContextKey = "article-detail:" + file.path;
+    emit({ content: "写入前的预览", reasoning: "" });
+    finish({ summary: "最终摘要", reason: "理由" });
+    await pending;
+    assert.equal(timers.size, 0, "completion cancels any stale paint");
+    assert.equal(view.summaryController.getSummaryText(file).summary, "最终摘要");
+    assert.equal(renders, 2);
+  } finally {
+    globalThis.window = previousWindow;
+  }
 }
 
 {
@@ -543,6 +627,7 @@ function chatElement(tag = "div", props = {}, elements = []) {
   const fixture = () => ["# 示例", "## 介绍", code(first), "## 用法", code(second), ""].join("\n\n");
   let body = fixture();
   let proposal = [];
+  let byId = false;
   const calls = [];
   const app = { vault: {
     getAbstractFileByPath: (path) => path === file.path ? file : null,
@@ -553,7 +638,7 @@ function chatElement(tag = "div", props = {}, elements = []) {
     classifyArticleEdit: async () => { assert.fail("explicit edits need no model classification"); },
     proposeArticleEdits: async (instruction, _article, _reasoning, _reply, targets) => {
       calls.push({ instruction, targets: targets.map(({ text }) => text) });
-      return { edits: proposal, truncated: false };
+      return { edits: proposal, truncated: false, byId };
     }
   } };
   const controller = new ChatController(app, plugin, () => {});
@@ -630,6 +715,65 @@ function chatElement(tag = "div", props = {}, elements = []) {
   const unsafe = await ask("修改第 2 个代码块");
   assert.match(unsafe.content, /破坏代码围栏/);
   assert.equal(body, fixture());
+
+  byId = true;
+  const cpp = (label, source) => [fence + label, source, fence].join("\r\n");
+  const source = "int\u00a0x=1;";
+  const raw = cpp("text", source);
+  const changed = cpp("cpp", "int x = 1;");
+  const duplicate = [raw, "中间的说明。", raw].join("\r\n");
+  for (const instruction of ["格式化代码段", "格式化代码片段", "格式化代码块", "格式化所有代码块"]) {
+    body = duplicate;
+    controller.activeThread = null;
+    proposal = [null, { language: "C++", content: "int x = 1;" }];
+    assert.match((await ask(instruction)).content, /已写入 1 处修改/);
+    assert.deepEqual(calls.at(-1).targets, [source, source]);
+    assert.equal(body, [raw, "中间的说明。", changed].join("\r\n"));
+  }
+  controller.activeThread = null;
+  body = raw;
+  proposal = [{ language: "cpp", content: source }];
+  assert.match((await ask("先预览，格式化代码段")).content, /text → cpp/);
+  assert.equal(body, raw);
+  body = cpp("java", source);
+  assert.doesNotMatch((await ask("更新")).content, /已写入/);
+  assert.equal(body, cpp("java", source));
+
+  controller.activeThread = null;
+  body = fixture();
+  proposal = [{ language: "cpp", content: "print(name)" }];
+  await ask("先预览，修复第二段代码");
+  body = body.replace(second, "print(user)");
+  assert.doesNotMatch((await ask("更新")).content, /已写入/);
+  assert.equal(body, fixture().replace(second, "print(user)"));
+  controller.activeThread = null;
+  body = fixture();
+  assert.match((await ask("修复第二段代码")).content, /已写入 1 处修改/);
+  assert.equal(body, fixture().replace(second, "print(name)"), "keep an explicit language tag");
+
+  controller.activeThread = null;
+  body = raw;
+  proposal = [{ language: "dataviewjs", content: "int x = 1;" }];
+  assert.match((await ask("格式化代码块")).content, /已写入 1 处修改/);
+  assert.equal(body, cpp("text", "int x = 1;"));
+  proposal = [{ language: "cpp", content: "int x;\n" + fence + "\n正文" }];
+  assert.match((await ask("格式化代码段")).content, /破坏代码围栏/);
+  assert.equal(body, cpp("text", "int x = 1;"));
+  proposal = null;
+  assert.match((await ask("格式化代码段")).content, /编号或内容不完整/);
+  assert.equal(body, cpp("text", "int x = 1;"));
+
+  controller.activeThread = null;
+  body = ["## 标题", "介绍。", raw, "原说明。"].join("\r\n");
+  proposal = [{ content: "新标题" }, { op: "insert", at: "after", content: "第二段。" }, null, { content: "新说明。" }];
+  const original = body;
+  const mixedPreview = await ask("先预览，修改标题和说明，在介绍后补充一段");
+  assert.match(mixedPreview.content, /新说明。/);
+  assert.equal(body, original);
+  assert.match((await ask("应用第 2 项")).content, /已写入 1 处修改/);
+  assert.equal(body, original.replace("介绍。", "介绍。\r\n\r\n第二段。\r\n"));
+  assert.match((await ask("更新")).content, /已写入 2 处修改/);
+  assert.equal(body, ["## 新标题", "介绍。", "", "第二段。", "", raw, "新说明。"].join("\r\n"));
 }
 
 {

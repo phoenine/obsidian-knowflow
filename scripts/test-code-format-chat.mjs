@@ -21,6 +21,12 @@ const {
 
 // Requests: whole-article and named-section forms.
 assert.deepEqual(parseCodeFormatRequest("格式化代码块"), {});
+assert.deepEqual(parseCodeFormatRequest("格式化代码段"), {});
+assert.deepEqual(parseCodeFormatRequest("格式化所有代码片段"), {});
+assert.deepEqual(parseCodeFormatRequest("代码段都需要格式化"), {});
+assert.deepEqual(parseCodeFormatRequest("格式化第 2 个代码段"), { index: 2 });
+assert.deepEqual(parseCodeFormatRequest("格式化第二段代码"), { index: 2 });
+assert.deepEqual(parseCodeFormatRequest("格式化 exp 里的第 2 个代码片段"), { section: "exp", index: 2 });
 assert.deepEqual(parseCodeFormatRequest("格式化文章中的代码块"), {});
 assert.deepEqual(parseCodeFormatRequest("请帮我格式化文章里所有的代码块。"), {});
 assert.deepEqual(parseCodeFormatRequest("格式化 2.4 exp 章节的代码块"), { section: "2.4 exp" });
@@ -74,6 +80,12 @@ const note = [
   ""
 ].join("\n");
 
+{
+  const mixed = ["~~~text", "int x;", "~~~~", "````cpp", "int y;", "````", "```", "unfinished"].join("\n");
+  const located = locateCodeBlocks(mixed, {});
+  assert.deepEqual(located.blocks.map(({ candidate }) => candidate.content), ["int x;", "int y;"]);
+  assert.equal(locateCodeBlocks(mixed, { index: 2 }).blocks[0].candidate.fenceLanguage, "cpp");
+}
 {
   const all = locateCodeBlocks(note, {});
   assert.equal(all.blocks.length, 4, "all fenced blocks are located in order");

@@ -43,6 +43,7 @@ export const DEFAULT_SETTINGS: KnowFlowSettings = {
   dailyNewArticleLimit: 1,
   dailyReviewQuestionCap: 10,
   deepseekSearchEnabled: false,
+  stripHeadingNumbers: false,
   language: "zh"
 };
 
@@ -80,8 +81,8 @@ export class KnowFlowSettingTab extends PluginSettingTab {
   }
 
   private displayLanguage(containerEl: HTMLElement): void {
-    const language = this.createGroup(containerEl, t("language"), "", true);
-    new Setting(language)
+    const group = this.createGroup(containerEl, t("general"), "", true);
+    new Setting(group)
       .setName(t("interfaceLanguage"))
       .setDesc(t("interfaceLanguageDesc"))
       .addDropdown((dropdown) =>
@@ -96,6 +97,15 @@ export class KnowFlowSettingTab extends PluginSettingTab {
             this.display();
           })
       );
+    new Setting(group)
+      .setName(t("stripHeadingNumbers"))
+      .setDesc(t("stripHeadingNumbersDesc"))
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.stripHeadingNumbers === true)
+        .onChange(async (value) => {
+          this.plugin.settings.stripHeadingNumbers = value;
+          await this.plugin.saveSettings();
+        }));
   }
 
   private displayBasic(containerEl: HTMLElement): void {

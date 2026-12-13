@@ -1,4 +1,4 @@
-import type { AiModelConfig } from "../../types";
+import type { AiModelConfig, ChatUsage } from "../../types";
 import { AiTransport } from "./ai-transport";
 import { prepareSummarySource } from "./summary-source";
 import propertyRules from "../../../skills/clipping-update/references/note-properties.md" with { type: "text" };
@@ -16,10 +16,11 @@ export async function requestNoteProperties(
   config: AiModelConfig,
   title: string,
   markdown: string,
-  categories: string[]
+  categories: string[],
+  onUsage?: (usage: ChatUsage) => void
 ): Promise<NotePropertyProposal> {
   const { sections, sampled } = prepareSummarySource(markdown);
-  const payload = await new AiTransport().requestJson<unknown>(config, [
+  const payload = await new AiTransport("", onUsage).requestJson<unknown>(config, [
     {
       role: "system",
       content: [

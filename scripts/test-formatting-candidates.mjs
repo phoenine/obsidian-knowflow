@@ -14,7 +14,8 @@ await esbuild.build({
     "clipped-code": "src/services/clipping/clipped-code.ts",
     "reading-structure": "src/services/clipping/reading-structure.ts",
     "detached-lists": "src/services/clipping/detached-lists.ts",
-    "literal-html": "src/services/clipping/literal-html.ts"
+    "literal-html": "src/services/clipping/literal-html.ts",
+    "mechanical-edits": "src/services/chat/mechanical-edits.ts"
   },
   format: "esm",
   outdir: tempDir,
@@ -30,6 +31,7 @@ const {
   collectFencedBlocks,
   sameCodeTokens,
   isSafeCodeReformat,
+  matchFormattingBatch,
   needsCodeReformat,
   planCodeFormatting,
   contradictsPythonLabel,
@@ -41,8 +43,9 @@ const {
 } = await import(pathToFileURL(join(tempDir, "formatting-candidates.js")).href);
 const { formatPromptBlocks } = await import(pathToFileURL(join(tempDir, "prompt-blocks.js")).href);
 const { prettyJsonBlock, removeClipperFenceSpacing, removePythonClipperSpacing, repairClippedYaml } = await import(pathToFileURL(join(tempDir, "clipped-code.js")).href);
-const { repairTableDividers } = await import(pathToFileURL(join(tempDir, "reading-structure.js")).href);
+const { repairTableDividers, renumberOrderedLists } = await import(pathToFileURL(join(tempDir, "reading-structure.js")).href);
 const { restoreDetachedLists } = await import(pathToFileURL(join(tempDir, "detached-lists.js")).href);
+const { detectHighlightRequest, stripHighlights } = await import(pathToFileURL(join(tempDir, "mechanical-edits.js")).href);
 const { escapeLiteralHtmlTags } = await import(pathToFileURL(join(tempDir, "literal-html.js")).href);
 
 {
@@ -132,6 +135,11 @@ const { escapeLiteralHtmlTags } = await import(pathToFileURL(join(tempDir, "lite
 
 {
   const repair = repairBoldFlankingLine;
+  for (const heading of ["## **一、背景**", "### 这是**重点**", "## **甲** 与 **乙**", "## ***粗斜***",
+    "## 语法 `**`", "## https://example.com/a**", "## 转义\\**"]) {
+    assert.equal(repair(heading), heading);
+  }
+  assert.equal(repair("## 孤立标记**"), "## 孤立标记");
   assert.equal(repair("- **创意构思：**Claude Opus 5.5"), "- **创意构思：** Claude Opus 5.5");
   assert.equal(repair("**五、构建体系：**一个产品的几条片子"), "**五、构建体系：** 一个产品的几条片子");
   assert.equal(repair("**以 Knockin' 为例：**这是一款"), "**以 Knockin' 为例：** 这是一款");
@@ -306,17 +314,16 @@ assert.equal(
   assert.equal(rejected.content, article, "reformat that changes code must be rejected");
   assert.equal(rejected.rejectedReformats, 1, "rejected reformats must be counted so the pipeline can report them");
 
-  // A block the program did not flag as collapsed is never rewritten, even by a well-formed decision.
+  // The model decides whether a block needs reformatting; an unflagged block is not gated out.
   const unflagged = { ...candidate, needsReformat: undefined };
-  const ignored = applyFormattingEdits(article, [unflagged], [{
+  const appliedUnflagged = applyFormattingEdits(article, [unflagged], [{
     id: candidate.id,
     action: "reformat-code",
     language: "python",
     content: "def add(a,b):\n    return a+b\n    print(1)"
   }]);
-  assert.equal(ignored.content, article, "reformat-code on an unflagged block must be ignored");
-  assert.equal(ignored.applied, 0);
-  assert.equal(ignored.rejectedReformats, 0, "ignoring an unflagged block is not a rejected rewrite");
+  assert.equal(appliedUnflagged.applied, 1, "reformat-code applies even when the block was not flagged as collapsed");
+  assert.match(appliedUnflagged.content, /return a\+b\n    print\(1\)/);
 
   // The same decision is applied once the block is flagged.
   const accepted = applyFormattingEdits(article, [candidate], [{
@@ -946,6 +953,157 @@ assert.equal(
   }]);
   assert.equal(safeReturn.applied, 1, "the layout check still accepts ordinary JavaScript formatting");
 
+}
+
+{
+  // A batch answers only for its own candidates: foreign ids, repeats and mismatched actions stay unresolved.
+  const batch = [
+    { id: "code-1", type: "fenced-code" },
+    { id: "code-2", type: "fenced-code" }
+  ];
+  const matched = matchFormattingBatch(batch, [
+    { id: "code-1", action: "reformat-code", language: "python", content: "x" },
+    { id: "code-9", action: "keep" },
+    { id: "code-1", action: "keep" },
+    { id: "code-2", action: "wrap-code" }
+  ]);
+  assert.deepEqual(matched.decisions, [], "a repeated id or a mismatched action never reaches write-back");
+  assert.equal(matched.unknown, 1, "an id from another batch is ignored");
+  assert.equal(matched.unresolved, 2);
+  const clean = matchFormattingBatch(batch, [{ id: "code-1", action: "keep" }]);
+  assert.deepEqual(clean.decisions.map(({ id }) => id), ["code-1"]);
+  assert.equal(clean.unresolved, 1, "an unanswered candidate keeps its original text");
+}
+
+{
+  // Corrections skip the token comparison, so gross damage is the remaining signal.
+  const body = [
+    "def total(rows):",
+    ...Array.from({ length: 16 }, (_, index) => `    row${index} = rows[${index}] * ${index + 1}`),
+    "    return sum(rows)"
+  ].join("\n");
+  const candidate = {
+    id: "fence-2", type: "fenced-code", startLine: 0, endLine: 2,
+    content: body, before: "", after: "", fenceLanguage: "python", needsReformat: true
+  };
+  const placeholder = assessCodeRestore(candidate, { id: candidate.id, action: "reformat-code", language: "python", content: "..." }, true);
+  assert.deepEqual(placeholder, { ok: false, reason: "empty" }, "an ellipsis placeholder never replaces code");
+  const cut = assessCodeRestore(candidate, { id: candidate.id, action: "reformat-code", language: "python", content: "def total(rows):\n    return sum(rows)" }, true);
+  assert.deepEqual(cut, { ok: false, reason: "truncated" }, "a body far shorter than the original is treated as truncated");
+  // A skeleton with a bare omission line is truncated even when its length is close to the source.
+  const omittedReturn = "def total(rows):\n"
+    + Array.from({ length: 16 }, (_, index) => `    row${index} = rows[${index}] * ${index + 1}`).join("\n")
+    + "\n    # ...";
+  const omission = assessCodeRestore(candidate, { id: candidate.id, action: "reformat-code", language: "python", content: omittedReturn }, true);
+  assert.deepEqual(omission, { ok: false, reason: "truncated" }, "a bare omission line is treated as truncation");
+  const corrected = assessCodeRestore(candidate, {
+    id: candidate.id, action: "reformat-code", language: "python", content: body.replace("return sum(rows)", "return sum(rows, 0)")
+  }, true);
+  assert.equal(corrected.ok, true, "a real correction still writes");
+}
+
+{
+  // Clippers emit labels in any case; `Plain` must still count as an unset language, otherwise
+  // the block is skipped before the model ever sees it.
+  const article = [
+    "```Plain",
+    "class BaseAgent(BaseModel, ABC):",
+    "    name: str = Field(...)",
+    "```",
+    "",
+    "```TEXT",
+    "def run(self):",
+    "    return 1",
+    "```"
+  ].join("\n");
+  const candidates = collectCodeCandidates(article).fencedCode;
+  assert.equal(candidates.length, 2, "capitalized unset labels still become candidates");
+  assert.deepEqual(candidates.map((candidate) => candidate.fenceLanguage), ["Plain", "TEXT"]);
+}
+
+{
+  // Clipped lists repeat `1.`; Obsidian shows the written numbers, so the note must store 1..n.
+  const tight = renumberOrderedLists([
+    "1. 验证主代理是否可用",
+    "",
+    "1. 如果提供了输入文本，创建初始计划",
+    "",
+    "1. 进入执行循环：",
+    "",
+    "    - 获取当前要执行的步骤",
+    "",
+    "1. 返回执行结果"
+  ], () => false);
+  assert.deepEqual(
+    tight.filter((line) => /^\d+\./.test(line)).map((line) => line.slice(0, 2)),
+    ["1.", "2.", "3.", "4."],
+    "a loose clipped list counts up from its first number"
+  );
+
+  // Nested lists keep their own counter.
+  const nested = renumberOrderedLists(["1. 父项", "", "  1. 子项", "  1. 子项二", "", "  1. 子项三"], () => false);
+  assert.deepEqual(
+    nested.filter((line) => /^\s+\d+\./.test(line)).map((line) => line.trim().slice(0, 2)),
+    ["1.", "2.", "3."],
+    "a nested list starts at its own first number"
+  );
+
+  // A paragraph ends a run; each run is renumbered only when every item is literally `1.`.
+  const restart = renumberOrderedLists(["1. 甲", "1. 乙", "", "段落。", "", "1. 丙", "1. 丁"], () => false);
+  assert.deepEqual(
+    restart.filter((line) => /^\d+\./.test(line)).map((line) => line.slice(0, 2)),
+    ["1.", "2.", "1.", "2."],
+    "each list restarts from 1 after a paragraph"
+  );
+  const threes = renumberOrderedLists(["3. 丙", "3. 丁"], () => false);
+  assert.deepEqual(threes, ["3. 丙", "3. 丁"], "a non-1 run is left untouched");
+  const fencedList = renumberOrderedLists(["1. a", "1. b", "```js", "x", "```", "1. c", "1. d"], (index) => index === 2 || index === 3 || index === 4);
+  assert.deepEqual(
+    fencedList.filter((line) => /^\d+\./.test(line)).map((line) => line.slice(0, 2)),
+    ["1.", "2.", "1.", "2."],
+    "a code fence ends the list run; the second list restarts at 1"
+  );
+
+  // Distinct numbers are not clipper repeats: years and explicit starts stay as written.
+  const years = renumberOrderedLists(["2020. 发布第一版", "2024. 发布第二版"], () => false);
+  assert.deepEqual(years, ["2020. 发布第一版", "2024. 发布第二版"], "distinct numbers are preserved");
+
+  // Protected lines (code, quotes) are never rewritten.
+  const guarded = renumberOrderedLists(["1. 甲", "```", "1. 代码里的", "```", "1. 乙"], (index) => index === 2);
+  assert.equal(guarded[2], "1. 代码里的");
+}
+
+{
+  // Only unambiguous highlight instructions take the local path.
+  assert.equal(detectHighlightRequest("去掉文章中所有的高亮信息"), "strip");
+  assert.equal(detectHighlightRequest("还有高亮需要去除"), "strip");
+  assert.equal(detectHighlightRequest("还有高亮吗？"), "count");
+  assert.equal(detectHighlightRequest("删除高亮的段落"), null, "a semantic delete falls through");
+  assert.equal(detectHighlightRequest("去掉高亮，顺便把开头改短"), null, "a compound request falls through");
+
+  assert.deepEqual(stripHighlights("==重点== 和 ==另一个=="), { content: "重点 和 另一个", removed: 2 });
+  assert.deepEqual(stripHighlights("用 <mark>高亮</mark> 标记"), { content: "用 高亮 标记", removed: 1 });
+  assert.deepEqual(stripHighlights("`a == b` 不是高亮"), { content: "`a == b` 不是高亮", removed: 0 }, "inline code protected");
+  assert.deepEqual(stripHighlights("[==文字==](url)"), { content: "[==文字==](url)", removed: 0 }, "link label protected");
+  assert.deepEqual(stripHighlights("==说明 `a == b` 在这里=="), { content: "说明 `a == b` 在这里", removed: 1 }, "outer highlight crosses inline code");
+  assert.deepEqual(stripHighlights("开头==  \n中间一行  \n==结尾"), { content: "开头  \n中间一行  \n结尾", removed: 1 }, "a cross-line highlight is cleared as one pair");
+  assert.deepEqual(stripHighlights("[详](https://e.org/a(b)/==id==)"), { content: "[详](https://e.org/a(b)/==id==)", removed: 0 }, "a link with balanced parentheses stays protected");
+  assert.deepEqual(stripHighlights("==---=="), { content: "==---==", removed: 0 }, "a would-be divider stays");
+  assert.deepEqual(stripHighlights("==# 标题== ==另一处=="), { content: "==# 标题== ==另一处==", removed: 0 }, "a multi-pair line that would become a heading stays");
+  assert.deepEqual(stripHighlights("章节\n===="), { content: "章节\n====", removed: 0 }, "a setext underline is not an empty highlight");
+  assert.deepEqual(stripHighlights("==~~~=="), { content: "==~~~==", removed: 0 }, "a would-be fence stays");
+  assert.deepEqual(stripHighlights("<mark># 标题</mark>"), { content: "<mark># 标题</mark>", removed: 0 }, "a mark around a heading stays");
+  assert.deepEqual(stripHighlights("<mark>==示例==</mark>"), { content: "示例", removed: 2 }, "nested markers clear in one call");
+  assert.deepEqual(
+    stripHighlights("---\n简要描述: ==不要动==\n---\n\n正文 ==动== 这里"),
+    { content: "---\n简要描述: ==不要动==\n---\n\n正文 动 这里", removed: 1 },
+    "frontmatter protected"
+  );
+  assert.deepEqual(
+    stripHighlights("```js\nlet x = a == b;\n```\n\n==高亮=="),
+    { content: "```js\nlet x = a == b;\n```\n\n高亮", removed: 1 },
+    "code fence protected"
+  );
 }
 
 await rm(tempDir, { recursive: true, force: true });

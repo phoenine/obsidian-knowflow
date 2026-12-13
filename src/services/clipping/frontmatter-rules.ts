@@ -23,17 +23,33 @@ const KNOWFLOW_FIELD_ORDER = [
   "状态"
 ];
 
-export function applyArticleFrontmatter(content: string, originalContent: string, templateContent: string, data: FrontmatterUpdateData): string {
-  const body = stripFrontmatter(content).trim();
+/** Compare whole fields, including multiline values. A removed field must also stay removed. */
+export function changedFrontmatterFields(before: string | null, current: string | null): Set<string> {
+  if (before === current) return new Set();
+  const keys = new Set([...extractTopLevelKeys(before ?? ""), ...extractTopLevelKeys(current ?? "")]);
+  return new Set([...keys].filter((key) =>
+    JSON.stringify(getFieldBlock(before ?? "", key)) !== JSON.stringify(getFieldBlock(current ?? "", key))
+  ));
+}
+
+/** The pipeline has already split off the YAML. Leading horizontal rules belong to the body. */
+export function applyArticleFrontmatter(
+  body: string, originalContent: string, templateContent: string, data: FrontmatterUpdateData, preserve?: ReadonlySet<string>
+): string {
   const original = splitFrontmatter(originalContent);
   const template = splitFrontmatter(templateContent).frontmatter;
   let nextFrontmatter = original.frontmatter ?? "";
-  nextFrontmatter = nextFrontmatter
-    .replace(/^创建日期:[ \t]*["']?<%[^\n]*%>["']?[ \t]*$/m, `创建日期: ${data.today}`)
-    .replace(/^学习日期:[ \t]*["']?<%[^\n]*%>["']?[ \t]*$/m, "学习日期:")
-    .replace(/^阅读价值:[ \t]*["']?0["']?[ \t]*$/m, "阅读价值:");
+  if (!preserve?.has("创建日期")) {
+    nextFrontmatter = nextFrontmatter.replace(/^创建日期:[ \t]*["']?<%[^\n]*%>["']?[ \t]*$/m, `创建日期: ${data.today}`);
+  }
+  if (!preserve?.has("学习日期")) {
+    nextFrontmatter = nextFrontmatter.replace(/^学习日期:[ \t]*["']?<%[^\n]*%>["']?[ \t]*$/m, "学习日期:");
+  }
+  if (!preserve?.has("阅读价值")) {
+    nextFrontmatter = nextFrontmatter.replace(/^阅读价值:[ \t]*["']?0["']?[ \t]*$/m, "阅读价值:");
+  }
   // Quote bare author handles produced by some clippers so the value stays valid YAML.
-  nextFrontmatter = normalizeAuthorField(nextFrontmatter);
+  if (!preserve?.has("文章作者")) nextFrontmatter = normalizeAuthorField(nextFrontmatter);
   const defaults: Record<string, string | string[]> = {
     创建日期: data.today,
     学习状态: ["", "  - 未学习"],
@@ -41,6 +57,7 @@ export function applyArticleFrontmatter(content: string, originalContent: string
   };
   const keys = template === null ? KNOWFLOW_FIELD_ORDER : extractTopLevelKeys(template);
   for (const key of keys) {
+    if (preserve?.has(key)) continue;
     const templateValue = template === null ? undefined : getFieldBlock(template, key);
     const value = (key === "创建日期" || key === "学习日期") && typeof templateValue === "string"
       && /^["']?<%.*%>["']?$/.test(templateValue.trim())
@@ -49,7 +66,7 @@ export function applyArticleFrontmatter(content: string, originalContent: string
     nextFrontmatter = upsertFrontmatterField(nextFrontmatter, key, value, true);
   }
 
-  return `---\n${nextFrontmatter.trim()}\n---\n\n${body}\n`;
+  return `---\n${nextFrontmatter.trim()}\n---\n\n${body.trim()}\n`;
 }
 
 /**
@@ -81,7 +98,7 @@ export function applySummaryFrontmatter(content: string, data: Partial<SummaryFr
 export function fillEmptyNoteProperties(
   content: string,
   proposal: Partial<SummaryFrontmatterData> | undefined,
-  options?: { replaceExisting?: boolean; keepExistingDescription?: boolean }
+  options?: { replaceExisting?: boolean; keepExistingDescription?: boolean; preserve?: ReadonlySet<string> }
 ): { content: string; filled: string[]; clearedDescription: boolean } {
   const frontmatter = splitFrontmatter(content).frontmatter;
   const data: Partial<SummaryFrontmatterData> = {};
@@ -89,27 +106,25 @@ export function fillEmptyNoteProperties(
   let clearedDescription = false;
   const replace = options?.replaceExisting === true;
   if (!proposal) return { content, filled, clearedDescription };
-  if (replace) {
-    if (proposal.description) {
+  const preserve = options?.preserve;
+  if (!preserve?.has("简要描述")) {
+    if (proposal.description && (replace || isEmptyDescription(frontmatter))) {
       data.description = proposal.description;
       filled.push("简要描述");
-    } else if (!isEmptyDescription(frontmatter) && !options?.keepExistingDescription) {
+    } else if (replace && !isEmptyDescription(frontmatter) && !options?.keepExistingDescription) {
       data.description = "";
       clearedDescription = true;
     }
-  } else if (proposal.description && isEmptyDescription(frontmatter)) {
-    data.description = proposal.description;
-    filled.push("简要描述");
   }
-  if (proposal.readingValue && (replace || isEmptyReadingValue(frontmatter))) {
+  if (!preserve?.has("阅读价值") && proposal.readingValue && (replace || isEmptyReadingValue(frontmatter))) {
     data.readingValue = proposal.readingValue;
     filled.push("阅读价值");
   }
-  if (proposal.category && (replace || isEmptyCategory(frontmatter))) {
+  if (!preserve?.has("分类") && proposal.category && (replace || isEmptyCategory(frontmatter))) {
     data.category = proposal.category;
     filled.push("分类");
   }
-  if (proposal.tags?.length && (replace || isEmptyTags(frontmatter))) {
+  if (!preserve?.has("tags") && proposal.tags?.length && (replace || isEmptyTags(frontmatter))) {
     data.tags = proposal.tags;
     filled.push("标签");
   }
@@ -142,10 +157,6 @@ export function splitFrontmatter(content: string): { frontmatter: string | null;
     frontmatter: rest.slice(0, close.index).replace(/\n$/, ""),
     body: rest.slice(close.index + close[0].length)
   };
-}
-
-function stripFrontmatter(content: string): string {
-  return splitFrontmatter(content).body;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { Notice, TFile, normalizePath, parseYaml } from "obsidian";
 import type { App } from "obsidian";
 import { t } from "../../i18n";
-import type { KnowFlowSettings } from "../../types";
+import type { ChatUsage, KnowFlowSettings } from "../../types";
 import type { AiService } from "../ai/ai-service";
 import { protectedRanges } from "./protected-markdown";
 import { cleanupPromotionalNoise, removeCodeWatermarkLines } from "./cleanup-rules";
@@ -10,20 +10,23 @@ import {
   batchFormattingCandidates,
   collectClippedCodeCandidates,
   collectCodeCandidates,
+  matchFormattingBatch,
   normalizeOrphanBoldTriplet,
   planCodeFormatting,
   repairBoldFlankingLine,
   trimCodeFenceBody,
   type FormattingCandidate
 } from "./formatting-candidates";
-import { applyArticleFrontmatter, fillEmptyNoteProperties, splitFrontmatter, updateFrontmatterCategory } from "./frontmatter-rules";
+import {
+  applyArticleFrontmatter, changedFrontmatterFields, fillEmptyNoteProperties, splitFrontmatter, updateFrontmatterCategory
+} from "./frontmatter-rules";
 import { NoteOperationCoordinator } from "../core/note-operation-coordinator";
 import { SkillStore } from "../core/skill-store";
 import { SkillRunner } from "../core/skill-runner";
 import { formatPromptBlocks, promptFenceStarts } from "./prompt-blocks";
 import { escapeLiteralHtmlTags } from "./literal-html";
 import { restoreDetachedLists } from "./detached-lists";
-import { repairTableDividers } from "./reading-structure";
+import { repairTableDividers, renumberOrderedLists } from "./reading-structure";
 import { prettyJsonBlock, removeClipperFenceSpacing, repairClippedYaml } from "./clipped-code";
 import { planImageRepairs, saveImageRepairs } from "./repair-images";
 import { inspectClippingOutput } from "./repair-validator";
@@ -32,7 +35,7 @@ import {
   applyTranslationDecisions,
   planEnglishTranslation
 } from "./translation-candidates";
-import { applyHeadingEdits, buildHeadingInput, stripHeadingNumbers } from "./heading-structure";
+import { applyHeadingEdits, buildHeadingInput, headingProtectedLines, shouldStripHeadingNumbers, stripHeadingNumbers } from "./heading-structure";
 
 export const CLIPPING_PIPELINE_STEPS = ["文章样式梳理", "整理标题结构", "格式化代码块", "整理图片", "英文翻译", "补全 Frontmatter"] as const;
 const [formatStep, headingStep, codeStep, imageStep, translationStep, propertyStep] = CLIPPING_PIPELINE_STEPS;
@@ -72,10 +75,13 @@ export class ClippingPipeline {
     onProgress?: (step: string, status: "active" | "completed" | "skipped", info?: string) => void
   ): Promise<void> {
     const path = file.path;
-    return this.noteOperations.runExclusive(path, () => this.skills.run("clipping-update", (skill) => {
+    return this.noteOperations.runExclusive(path, async () => {
       if (file.path !== path) throw new Error("文章已移动，请重新执行整理。");
-      return this.processExclusive(file, skill, onProgress);
-    }));
+      // The built-in clipping skill duplicates the heading-specific reference, so only the user's
+      // own vault rules are worth injecting. No override means no skill text in the heading request.
+      const override = await this.skills.clippingOverride();
+      return this.processExclusive(file, override ?? "", onProgress);
+    });
   }
 
   private async processExclusive(
@@ -94,6 +100,19 @@ export class ClippingPipeline {
 
     const createdAttachments: TFile[] = [];
     let noteWritten = false;
+    // Per-stage usage makes prompt trimming measurable instead of estimated.
+    const usage = new Map<string, { requests: number; promptTokens: number; completionTokens: number; estimated: number }>();
+    const meter = (stage: string) => (item: ChatUsage): void => {
+      const entry = usage.get(stage) ?? { requests: 0, promptTokens: 0, completionTokens: 0, estimated: 0 };
+      entry.requests += 1;
+      entry.promptTokens += item.promptTokens;
+      entry.completionTokens += item.completionTokens;
+      if (item.estimated) entry.estimated += 1;
+      usage.set(stage, entry);
+    };
+    const logUsage = (): void => {
+      if (usage.size) console.info("KnowFlow: clipping token usage", { path: file.path, stages: Object.fromEntries(usage) });
+    };
     try {
       const sourcePath = file.path;
       await report(formatStep);
@@ -113,13 +132,20 @@ export class ClippingPipeline {
       await report(formatStep, "completed", formatChanges > 0 ? `修改了 ${formatChanges} 处` : undefined);
 
       await report(headingStep);
-      const headings = await this.restoreHeadings(title, formatted);
+      // Heading edits never add or remove lines. Reuse the original boundaries for both cleanup passes.
+      const protectedLines = headingProtectedLines(formatted);
+      const headings = await this.restoreHeadings(title, formatted, protectedLines, instructions, meter(headingStep));
       // Ordered-list markers are normalized only now: `一、背景` must still look like a section when headings are judged.
-      formatted = this.normalizeOrderedListMarkers(stripHeadingNumbers(headings.content));
+      // Numbering is a preference, not a plugin probe: keep the article's numbers unless the
+      // user asked for clean headings and lets an auto-numbering plugin redo them.
+      const numbered = shouldStripHeadingNumbers(this.settings.stripHeadingNumbers)
+        ? stripHeadingNumbers(headings.content, protectedLines)
+        : headings.content;
+      formatted = this.normalizeOrderedListMarkers(numbered, protectedLines);
       await report(headingStep, headings.applied > 0 ? "completed" : "skipped", headings.info);
 
       await report(codeStep);
-      const confirmation = await this.confirmCandidates(formatted, instructions);
+      const confirmation = await this.confirmCandidates(formatted, meter(codeStep));
       const codeBlocks = this.formatCodeBlocks(confirmation.content);
       formatted = codeBlocks.content;
       let text = this.normalizeFinalBody(formatted);
@@ -147,16 +173,17 @@ export class ClippingPipeline {
         return imagePlan;
       };
 
-      const translationPlan = planEnglishTranslation(text);
+      const translationPlan = planEnglishTranslation(text, { bodyOnly: true });
       let translationWarning: string | undefined;
       let propertyTask: Promise<Awaited<ReturnType<ClippingPipeline["proposeNoteProperties"]>>> | undefined;
       if (translationPlan.skipReason) {
         await report(translationStep, "skipped", translationPlan.skipReason);
-        propertyTask = this.startNoteProperties(title, text);
       } else {
         await finishImagePlan();
         await report(translationStep);
-        const { translations, untranslated } = await this.ai.translateEnglishParagraphs(title, translationPlan.candidates, instructions);
+        const { translations, untranslated } = await this.ai.translateEnglishParagraphs(
+          title, translationPlan.candidates, meter(translationStep)
+        );
         text = this.normalizeFinalBody(applyTranslationDecisions(text, translationPlan.candidates, translations));
         if (untranslated.length) {
           const excerpts = untranslated.slice(0, 3).map(({ candidate, reason }) => {
@@ -167,9 +194,9 @@ export class ClippingPipeline {
         }
         const translationInfo = translationWarning ?? (translations.length ? undefined : "无可翻译正文");
         await report(translationStep, translations.length ? "completed" : "skipped", translationInfo);
-        propertyTask = this.startNoteProperties(title, text);
       }
 
+      propertyTask = this.proposeNoteProperties(title, text, meter(propertyStep));
       const resolvedImagePlan = await finishImagePlan();
       await report(propertyStep);
       const repaired = await saveImageRepairs(this.app, sourcePath, text, resolvedImagePlan.repairs, createdAttachments);
@@ -189,15 +216,17 @@ export class ClippingPipeline {
         if (snapshot.body !== body || file.path !== sourcePath) {
           throw new Error("文章在修复期间被修改或移动，请重新执行。");
         }
-        const withFrontmatter = applyArticleFrontmatter(repaired.content, current, template, data);
-        warnings = inspectClippingOutput(this.app, sourcePath, original, withFrontmatter, repaired.targets);
-        if (imageWarnings) warnings.push(imageWarnings);
+        const preserve = changedFrontmatterFields(frontmatter, snapshot.frontmatter);
+        const withFrontmatter = applyArticleFrontmatter(repaired.content, current, template, data, preserve);
         const properties = fillEmptyNoteProperties(withFrontmatter, proposal, {
           replaceExisting: true,
-          keepExistingDescription: proposal?.descriptionRejected
+          preserve,
+          // A missing or rejected description says nothing about the note: keep what it had.
+          keepExistingDescription: !proposal?.description || proposal.descriptionRejected
         });
+        warnings = inspectClippingOutput(this.app, sourcePath, original, properties.content, repaired.targets);
+        if (imageWarnings) warnings.push(imageWarnings);
         filled = properties.filled;
-        if (properties.clearedDescription) warnings.push("简要描述未生成，已清空");
         return properties.content;
       });
       noteWritten = true;
@@ -216,8 +245,11 @@ export class ClippingPipeline {
       const allWarnings = [...(headings.warning ? [headings.warning] : []), ...confirmation.notes, ...warnings];
       if (translationWarning) allWarnings.push(translationWarning);
       const warningText = allWarnings.length ? t("checkWarnings", { warnings: allWarnings.join("；") }) : "";
-      new Notice(t("organizedNotice", { images: imageResult, warnings: warningText }));
+      const headingResult = headings.applied ? t("headingsAdjusted", { count: headings.applied }) : "";
+      logUsage();
+      new Notice(t("organizedNotice", { headings: headingResult, images: imageResult, warnings: warningText }));
     } catch (error) {
+      logUsage();
       if (!noteWritten) await Promise.allSettled(createdAttachments.map((attachment) => this.app.vault.delete(attachment)));
       await this.store.setPipelineStatus({
         path: file.path,
@@ -265,17 +297,10 @@ export class ClippingPipeline {
     await this.app.vault.createFolder(targetFolder);
   }
 
-  private startNoteProperties(
-    title: string,
-    content: string
-  ): Promise<Awaited<ReturnType<ClippingPipeline["proposeNoteProperties"]>>> {
-    return this.proposeNoteProperties(title, content);
-  }
-
-  private async proposeNoteProperties(title: string, content: string) {
+  private async proposeNoteProperties(title: string, content: string, onUsage: (usage: ChatUsage) => void) {
     if (typeof this.ai.proposeNoteProperties !== "function") return undefined;
     try {
-      return await this.ai.proposeNoteProperties(title, content, ARTICLE_CATEGORIES);
+      return await this.ai.proposeNoteProperties(title, content, ARTICLE_CATEGORIES, onUsage);
     } catch {
       return undefined;
     }
@@ -294,53 +319,59 @@ export class ClippingPipeline {
 
   private async restoreHeadings(
     title: string,
-    content: string
+    content: string,
+    protectedLines: Map<number, string>,
+    instructions: string,
+    onUsage: (usage: ChatUsage) => void
   ): Promise<{ content: string; applied: number; info?: string; warning?: string }> {
     if (typeof this.ai.restoreHeadingStructure !== "function") return { content, applied: 0 };
-    const input = buildHeadingInput(content);
+    const input = buildHeadingInput(content, protectedLines);
     if ("skipped" in input) {
       return { content, applied: 0, info: `${input.skipped}，标题保持原样`, warning: `标题结构未整理（${input.skipped}）` };
     }
     let edits: unknown[];
     try {
-      edits = await this.ai.restoreHeadingStructure(title, input);
+      edits = await this.ai.restoreHeadingStructure(title, input, instructions, onUsage);
     } catch {
       return { content, applied: 0, info: "模型调用失败，标题保持原样", warning: "标题结构模型调用失败，已保留原标题" };
     }
     const result = applyHeadingEdits(content, input, edits);
-    if (result.discarded) {
-      return { content, applied: 0, info: `${result.discarded}，标题保持原样`, warning: `标题结构修改已放弃（${result.discarded}）` };
-    }
-    const info = [
-      result.applied > 0 ? `调整了 ${result.applied} 处标题` : "标题无需调整",
-      result.rejected > 0 ? `忽略 ${result.rejected} 条无法核对的修改` : ""
-    ].filter(Boolean).join("；");
-    return { content: result.content, applied: result.applied, info };
+    const adjusted = result.applied ? t("headingsAdjusted", { count: result.applied }) : "";
+    const warning = result.rejected ? t("headingEditsSkipped", { count: result.rejected }) : undefined;
+    const info = (adjusted + (warning ?? "")).trim() || "标题无需调整";
+    return { content: result.content, applied: result.applied, info, warning };
   }
 
-  private normalizeOrderedListMarkers(content: string): string {
-    return mapUnprotectedMarkdown(content, (plain) => plain.split("\n").map((line) => line
+  private normalizeOrderedListMarkers(content: string, protectedLines: ReadonlyMap<number, string>): string {
+    const lines = content.split("\n").map((line, index) => protectedLines.has(index) ? line : line
       .replace(/^(\s*)(\d+)[、)]\s+/g, "$1$2. ")
       .replace(/^(\s*)([一二三四五六七八九十]+)[、.]\s+/g, (_match, indent, number) => `${indent}${chineseToArabic(number)}. `)
-    ).join("\n"));
+    );
+    // Clipped lists often repeat `1.`; store the numbers the reader will see.
+    return renumberOrderedLists(lines, (index) => protectedLines.has(index)).join("\n");
   }
 
   private async confirmCandidates(
     content: string,
-    instructions: string
+    onUsage: (usage: ChatUsage) => void
   ): Promise<{ content: string; changed: number; notes: string[] }> {
     const candidates = collectUncertainCandidates(content);
     if (candidates.length === 0) return { content, changed: 0, notes: [] };
     const { local: decisions, model } = planCodeFormatting(candidates);
-    const batches = batchFormattingCandidates(model, { maxChars: 3500, maxItems: 4 });
+    const batches = batchFormattingCandidates(model, { maxChars: 8000, maxItems: 8 });
     let failedBatches = 0;
+    let ignoredDecisions = 0;
+    let missingCandidates = 0;
     let nextBatch = 0;
     const workers = Array.from({ length: Math.min(FORMAT_CONFIRM_CONCURRENCY, batches.length) }, async () => {
       while (nextBatch < batches.length) {
         const batch = batches[nextBatch];
         nextBatch += 1;
         try {
-          decisions.push(...await this.ai.confirmFormatting(batch, instructions));
+          const matched = matchFormattingBatch(batch, await this.ai.confirmFormatting(batch, onUsage));
+          ignoredDecisions += matched.unknown;
+          missingCandidates += matched.unresolved;
+          decisions.push(...matched.decisions);
         } catch {
           // A failed batch keeps its original text; it is reported below so it is not mistaken for "nothing to fix".
           failedBatches += 1;
@@ -349,9 +380,20 @@ export class ClippingPipeline {
     });
     await Promise.all(workers);
     const edited = applyFormattingEdits(content, candidates, decisions, { allowCodeCorrections: true });
+    if (edited.reformats.size) {
+      const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+      // Log only sizes, never the code itself: the note may contain secrets.
+      console.info("KnowFlow: clipping code corrections", [...edited.reformats].map(([id, after]) => ({
+        id,
+        beforeChars: (byId.get(id)?.content ?? "").length,
+        afterChars: after.body.length
+      })));
+    }
     const stillMangled = collectCodeCandidates(edited.content).fencedCode.filter((candidate) => candidate.needsReformat).length;
     const notes = [
       failedBatches ? `${failedBatches} 批模型确认失败` : "",
+      ignoredDecisions ? `${ignoredDecisions} 处模型返回的编号不属于本批，已忽略` : "",
+      missingCandidates ? `${missingCandidates} 个代码块未收到可用结果，已保留原文` : "",
       edited.rejectedReformats ? `${edited.rejectedReformats} 处代码块未收到可写入的完整代码，已保留原文` : "",
       stillMangled ? `还有 ${stillMangled} 个代码块疑似未恢复排版` : ""
     ].filter(Boolean);
@@ -371,8 +413,6 @@ export class ClippingPipeline {
           .replace(/\*\*(.+?)\*\*\*\*/g, "**$1**")
           .replace(/\*\*\*\*(.+?)\*\*/g, "**$1**")
           .replace(/[ \t]+$/g, "");
-        // Clean trailing ** from heading lines (orphan bold artifact)
-        next = next.replace(/^(#{1,6}\s+.*?)\s*\*\*\s*$/g, "$1");
         next = repairBoldFlankingLine(next);
         next = next.replace(/^\s+\|(\s*:?-{3,}:?\s*\|.*)$/g, "|$1");
         return next;

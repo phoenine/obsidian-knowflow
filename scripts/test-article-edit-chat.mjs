@@ -61,6 +61,11 @@ assert.equal(articleEditPreviewRequest("把第二节改短，先给我看看"), 
   assert.equal(excerpt.truncated, true);
   assert.ok(excerpt.text.includes("目标句子在后面。"));
   assert.ok(!excerpt.text.endsWith("乙".repeat(8000)));
+  const scoped = articleEditTargets(article, "把「目标句子在后面。」改短");
+  assert.ok(scoped.truncated);
+  assert.equal(scoped.targets[0].kind, undefined);
+  assert.ok(scoped.targets[0].text.includes("目标句子在后面。"));
+  assert.ok(article.startsWith(scoped.targets[0].text, scoped.targets[0].start));
 }
 assert.equal(articleForEdit("短文章", "改短").truncated, false);
 {
@@ -84,6 +89,37 @@ assert.equal(readArticleEdits({}), null);
 assert.equal(readArticleEdits({ edits: "no" }), null);
 
 const note = "开头。\n\n用队列连接生产者和消费者。\n\n结尾。\n";
+{
+  const markdown = [
+    "---", "title: 不要改", "---", "> [!summary]- AI 摘要", "> 不要改", "",
+    "# 标题", "介绍。", "", "## 第一节", "- 苹果", "- 梨", "  - 嵌套", "",
+    "## 第二节", "正文。", "~~~cpp", "int n;", "~~~", "", "$$", "x=y", "$$",
+    "%%", "不要改", "%%", "<!-- knowflow:knowledge-points:start -->", "不要改", "<!-- knowflow:knowledge-points:end -->"
+  ].join("\r\n");
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const { targets } = articleEditTargets(markdown, "修改文章");
+  assert.deepEqual(targets.map(({ kind, text }) => [kind, text]), [
+    ["heading", "# 标题"], ["paragraph", "介绍。"], ["heading", "## 第一节"], ["list", "- 苹果\n- 梨\n  - 嵌套"],
+    ["heading", "## 第二节"], ["paragraph", "正文。"], ["code", "int n;"]
+  ]);
+  for (const { text, start } of targets) assert.ok(normalized.startsWith(text, start));
+  const scoped = articleEditTargets(markdown, "修改第 2 节");
+  assert.deepEqual(scoped.targets.map(({ text }) => text), ["## 第二节", "正文。", "int n;"]);
+  const joint = articleEditTargets("~~~cpp\nint a;\n~~~\n引言。\n~~~cpp\nint b;\n~~~\n变量 b 的说明。", "修改第二个代码块，并同步更新下面的说明");
+  assert.deepEqual(joint.targets.map(({ text }) => text), ["引言。", "int b;", "变量 b 的说明。"]);
+  const selection = { text: "介绍", start: normalized.indexOf("介绍") };
+  assert.deepEqual(articleEditTargets(markdown, "改短", selection).targets, [selection]);
+}
+{
+  const large = ["开头", ...Array.from({ length: 60 }, (_, i) => i + "甲".repeat(800)),
+    "## 写回", "后面的目标句。", "目标的下一段。", "结尾"].join("\n\n");
+  const result = articleEditTargets(large, "把「后面的目标句。」改短");
+  assert.equal(result.truncated, true);
+  const texts = result.targets.map(({ text }) => text);
+  assert.deepEqual(texts.slice(-4), ["## 写回", "后面的目标句。", "目标的下一段。", "结尾"]);
+  assert.ok(texts.join("").length <= 24000);
+  assert.ok(result.targets.every(({ start, text }) => large.startsWith(text, start)));
+}
 {
   const markdown = "开头\r\n\r\n~~~python\r\n    first = 1\r\n\r\n\r\n    last = 2\r\n~~~\r\n";
   const normalized = markdown.replace(/\r\n/g, "\n");
