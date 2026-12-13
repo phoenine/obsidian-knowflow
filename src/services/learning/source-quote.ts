@@ -18,12 +18,49 @@ function isQuotable(normalized: string): boolean {
 }
 
 export function normalizeQuote(value: string): string {
-  const lines = value.replace(/\r\n/g, "\n").split("\n");
-  const protectedLines = protectedLineIndices(protectedRanges(lines));
-  return lines.map((line, index) => protectedLines.has(index) ? line : unwrapInlineMarkup(line))
+  return unwrapQuoteLines(value.replace(/\r\n/g, "\n").split("\n"))
     .join("\n")
     .replace(/[ \t]*(?:\n[ \t]*)+/g, " ")
     .trim();
+}
+
+/** Returns the original line of each matching occurrence, preferring verbatim matches. */
+export function findSourceQuoteLines(content: string, excerpt: string, firstLine = 0): number[] {
+  const quote = excerpt.replace(/\r\n/g, "\n").trim();
+  const normalized = normalizeQuote(quote);
+  if (!isQuotable(normalized)) return [];
+
+  const lines = content.replace(/\r\n/g, "\n").split("\n").slice(firstLine);
+  const exact = matchingQuoteLines(lines, quote, "\n");
+  const matches = exact.length > 0 ? exact : matchingQuoteLines(unwrapQuoteLines(lines), normalized, " ");
+  return matches.map((line) => line + firstLine);
+}
+
+function unwrapQuoteLines(lines: string[]): string[] {
+  const protectedLines = protectedLineIndices(protectedRanges(lines));
+  return lines.map((line, index) => protectedLines.has(index) ? line : unwrapInlineMarkup(line));
+}
+
+function matchingQuoteLines(lines: string[], quote: string, separator: "\n" | " "): number[] {
+  const parts: string[] = [];
+  const starts: Array<{ offset: number; line: number }> = [];
+  let offset = 0;
+  for (const [line, value] of lines.entries()) {
+    const part = separator === " " ? value.trim() : value;
+    if (separator === " " && !part) continue;
+    starts.push({ offset, line });
+    parts.push(part);
+    offset += part.length + separator.length;
+  }
+
+  const text = parts.join(separator);
+  const matches: number[] = [];
+  let index = 0;
+  for (let start = text.indexOf(quote); start >= 0; start = text.indexOf(quote, start + 1)) {
+    while (index + 1 < starts.length && starts[index + 1].offset <= start) index += 1;
+    matches.push(starts[index].line);
+  }
+  return matches;
 }
 
 function unwrapInlineMarkup(line: string): string {

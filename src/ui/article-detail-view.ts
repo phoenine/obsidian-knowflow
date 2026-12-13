@@ -10,7 +10,7 @@ interface ArticleDetailViewProps extends SummaryCardProps, RelevantNotesCardProp
   learningStatus: string;
   knowledgePointCount: number | null;
   quizPending: boolean;
-  hasAttempt: boolean;
+  hasQuiz: boolean;
   onShowKnowledgePoints: () => void;
   onOpenQuiz: () => void;
 }
@@ -18,8 +18,8 @@ interface ArticleDetailViewProps extends SummaryCardProps, RelevantNotesCardProp
 export function renderArticleDetailView(root: HTMLElement, props: ArticleDetailViewProps): void {
   const content = renderBrandShell(root, t("articleAssistant"), (actions) => {
     renderArticleMaintenanceActions(actions, props);
-    renderKnowledgePointsButton(actions, props.onShowKnowledgePoints);
-    renderQuizButton(actions, props.quizPending, props.hasAttempt, props.onOpenQuiz);
+    renderKnowledgePointsButton(actions, props.knowledgePointCount, props.onShowKnowledgePoints);
+    renderQuizButton(actions, props.quizPending, props.hasQuiz, props.onOpenQuiz);
   });
 
   const article = section(content, "kf-current");

@@ -21,10 +21,21 @@ const { buildKnowledgePointsBlock, mergeKnowledgePointGroups, normalizeKnowledge
   pathToFileURL(join(tempDir, "knowledge-points.js")).href
 );
 const { KnowledgeAi } = await import(pathToFileURL(join(tempDir, "knowledge-ai.js")).href);
-const { normalizeQuote } = await import(pathToFileURL(join(tempDir, "source-quote.js")).href);
+const { findSourceQuoteLines, normalizeQuote } = await import(pathToFileURL(join(tempDir, "source-quote.js")).href);
 
 assert.equal(normalizeQuote("**原文** ``a ` **b**`` 后续"), "原文 a ` **b** 后续");
 assert.equal(normalizeQuote("\\`保留转义`"), "\\`保留转义`");
+
+{
+  const excerpt = "研究团队设计了一个 230 项任务的基准测试。\n\n两个 Harness 的 Token 消耗相差近三倍。";
+  const exact = `## 基准结果\r\n\r\n研究背景。${excerpt.replaceAll("\n", "\r\n")}`;
+  const reformatted = "## 基准结果\n\n研究背景。**研究团队设计了一个 230 项任务的基准测试。**\n\n\n两个 Harness 的 Token 消耗相差近三倍。";
+  assert.deepEqual(findSourceQuoteLines(exact, excerpt), [2]);
+  assert.deepEqual(findSourceQuoteLines(reformatted, excerpt), [2]);
+  assert.deepEqual(findSourceQuoteLines(`同一段摘录。\n\n同一段摘录。`, "同一段摘录。"), [0, 2]);
+  assert.deepEqual(findSourceQuoteLines("---\nvalue: 同一段摘录。\n---\n同一段摘录。", "同一段摘录。", 3), [3]);
+  assert.deepEqual(findSourceQuoteLines(reformatted, "两个 Harness 的 Token 消耗完全相同。"), []);
+}
 
 const groups = normalizeKnowledgePointGroups({
   groups: [

@@ -27,7 +27,7 @@ await esbuild.build({
           "export class Notice { constructor(message) { globalThis.knowflowNotices?.push(message); } }",
           "export class TFile {}",
           "export class ItemView { constructor(leaf) { this.app = leaf.app; } }",
-          "export class MarkdownView {}",
+          "export class MarkdownView { static [Symbol.hasInstance](view) { return view?.mockMarkdownView === true; } }",
           "export const MarkdownRenderer = {};",
           "export const normalizePath = (path) => path;",
           "export const parseYaml = () => ({});",
@@ -45,6 +45,54 @@ const { SummaryController } = await import(pathToFileURL(join(tempDir, "summary-
 const { bindButtonAction, disableButtonFeedback, enableButtonFeedback } = await import(pathToFileURL(join(tempDir, "dom.js")).href);
 const { KnowFlowSidebarView } = await import(pathToFileURL(join(tempDir, "sidebar-view.js")).href);
 const { ChatNoteService } = await import(pathToFileURL(join(tempDir, "chat-note-service.js")).href);
+
+{
+  const file = { path: "Articles/Harness.md" };
+  const source = "## 第一章\n同一段摘录。\n## 第二章\n### 目标小节\n同一段摘录。\n\n引用的第二段。";
+  const headings = [
+    { heading: "第一章", level: 2, position: { start: { line: 0 } } },
+    { heading: "第二章", level: 2, position: { start: { line: 2 } } },
+    { heading: "目标小节", level: 3, position: { start: { line: 3 } } }
+  ];
+  let mode = "source";
+  const actions = [];
+  const leaf = {
+    view: {
+      mockMarkdownView: true,
+      file,
+      getMode: () => mode,
+      getViewData: () => source,
+      editor: {
+        getValue: () => source,
+        setCursor: (position) => actions.push(position),
+        scrollIntoView: (range, center) => actions.push({ ...range, center })
+      }
+    },
+    async openFile(target, options) {
+      assert.equal(target, file);
+      assert.deepEqual(options, { active: true });
+    },
+    setEphemeralState: (state) => actions.push(state)
+  };
+  const sidebar = Object.create(KnowFlowSidebarView.prototype);
+  sidebar.app = {
+    workspace: { getMostRecentLeaf: () => leaf },
+    metadataCache: { getFileCache: () => ({ headings }) }
+  };
+  const open = (excerpt, section = "第二章") => sidebar.openKnowledgePointEvidence(file, { id: "point", evidence: { excerpt, section } });
+
+  const position = { line: 4, ch: 0 };
+  await open("同一段摘录。\n\n引用的第二段。");
+  assert.deepEqual(actions.splice(0), [position, { from: position, to: position, center: true }]);
+  await open("同一段摘录。");
+  assert.deepEqual(actions.splice(0), [position, { from: position, to: position, center: true }]);
+
+  mode = "preview";
+  await open("同一段摘录。\n\n引用的第二段。");
+  assert.deepEqual(actions.splice(0), [{ subpath: "#目标小节" }]);
+  await open("已经改掉的原文摘录。");
+  assert.deepEqual(actions.splice(0), [{ subpath: "#第二章" }]);
+}
 
 function chatElement(tag = "div", props = {}, elements = []) {
   const listeners = new Map();
@@ -466,12 +514,16 @@ function chatElement(tag = "div", props = {}, elements = []) {
   globalThis.window = { requestAnimationFrame: () => 1, moment: () => ({ format: () => "20261127_100000" }) };
   try {
     const notes = new Map();
-    const app = { vault: {
-      adapter: { exists: async (path) => notes.has(path) },
-      createFolder: async () => {}, create: async (path, body) => notes.set(path, body),
-      getMarkdownFiles: () => [...notes.keys()].map((path) => ({ path })),
-      cachedRead: async ({ path }) => notes.get(path)
-    } };
+    const app = {
+      metadataCache: { getFileCache: () => null },
+      vault: {
+        adapter: { exists: async (path) => notes.has(path) },
+        createFolder: async () => {}, create: async (path, body) => notes.set(path, body),
+        getAbstractFileByPath: () => null,
+        getMarkdownFiles: () => [...notes.keys()].map((path) => ({ path })),
+        cachedRead: async ({ path }) => notes.get(path)
+      }
+    };
     const chatNotes = new ChatNoteService(app, "Chat history");
     const context = { mode: "article-detail", activeFile: { path: "Articles/B.md" } };
     const view = new KnowFlowSidebarView({ app }, { chatNotes, router: { getContext: () => context } });
@@ -480,7 +532,8 @@ function chatElement(tag = "div", props = {}, elements = []) {
     let sidebarRebuilds = 0;
     root.empty = () => { sidebarRebuilds += 1; };
     view.containerEl = { children: [null, root] };
-    view.renderArticleDetail = () => {};
+    view.renderArticleDetail = () => { view.renderedArticleMetadata = view.getArticleMetadataKey(undefined); };
+    view.summaryController.getSummaryText = () => null;
     view.renderChatThread = () => {};
     view.finishAutoComposer = () => {};
     view.render();

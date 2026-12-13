@@ -99,18 +99,20 @@ export class QuizNoteService {
   async saveKnowledgePoints(
     sourceFile: TFile,
     category: string,
-    groups: KnowledgePointGroup[]
+    groups: KnowledgePointGroup[],
+    replace = false
   ): Promise<{ quizPath: string; groups: KnowledgePointGroup[] }> {
     return this.noteOperations.runExclusive(
       sourceFile.path,
-      () => this.saveKnowledgePointsExclusive(sourceFile, category, groups)
+      () => this.saveKnowledgePointsExclusive(sourceFile, category, groups, replace)
     );
   }
 
   private async saveKnowledgePointsExclusive(
     sourceFile: TFile,
     category: string,
-    groups: KnowledgePointGroup[]
+    groups: KnowledgePointGroup[],
+    replace: boolean
   ): Promise<{ quizPath: string; groups: KnowledgePointGroup[] }> {
     await this.ensureArchiveFolder();
     const sourceContent = await this.app.vault.read(sourceFile);
@@ -122,7 +124,7 @@ export class QuizNoteService {
     let savedGroups = groups;
     if (existingFile instanceof TFile) {
       await this.updateQuizFile(existingFile, (current) => {
-        savedGroups = mergeKnowledgePointGroups(parseKnowledgePoints(current), groups);
+        savedGroups = replace ? groups : mergeKnowledgePointGroups(parseKnowledgePoints(current), groups);
         return upsertKnowledgePoints(current, savedGroups);
       });
     } else {

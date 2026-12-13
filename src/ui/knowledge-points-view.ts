@@ -34,7 +34,7 @@ export function renderKnowledgePointsOverview(root: HTMLElement, props: Knowledg
   const content = knowledgeShell(root, props);
   const points = props.groups.flatMap((group) => group.points);
   let selectedPoint = points.find((point) => point.id === props.selectedPointId) ?? points[0] ?? null;
-  const expandedGroups = new Set<string>();
+  let expandedGroup: string | null = null;
 
   const renderContent = (): void => {
     content.empty();
@@ -80,16 +80,23 @@ export function renderKnowledgePointsOverview(root: HTMLElement, props: Knowledg
 
     const tree = content.createDiv();
     setStyles(tree, { display: "flex", flexDirection: "column", gap: "14px" });
-    for (const group of props.groups) {
-      renderGroup(
+    const handles: Array<{ title: string; collapse: () => void }> = [];
+    for (const [index, group] of props.groups.entries()) {
+      const handle = renderGroup(
         tree,
         group,
+        index + 1,
         selectedPoint?.id ?? "",
         props.statuses,
-        expandedGroups.has(group.title),
+        expandedGroup === group.title,
         (expanded) => {
-          if (expanded) expandedGroups.add(group.title);
-          else expandedGroups.delete(group.title);
+          if (expanded) {
+            expandedGroup = group.title;
+            // Accordion: opening one group closes every other group.
+            for (const other of handles) if (other.title !== group.title) other.collapse();
+          } else if (expandedGroup === group.title) {
+            expandedGroup = null;
+          }
         },
         (point) => {
           if (selectedPoint?.id === point.id) return;
@@ -98,6 +105,7 @@ export function renderKnowledgePointsOverview(root: HTMLElement, props: Knowledg
           renderContent();
         }
       );
+      handles.push(handle);
     }
 
     divider(content, "20px -24px 0");
@@ -169,12 +177,13 @@ function knowledgeShell(root: HTMLElement, props: KnowledgePointsOverviewProps):
 function renderGroup(
   parent: HTMLElement,
   group: KnowledgePointGroup,
+  order: number,
   selectedId: string,
   statuses: Record<string, KnowledgePointStatus>,
   expanded: boolean,
   onToggle: (expanded: boolean) => void,
   onSelect: (point: KnowledgePoint) => void
-): void {
+): { title: string; collapse: () => void } {
   const groupEl = parent.createDiv();
   const heading = groupEl.createDiv();
   setStyles(heading, {
@@ -183,18 +192,30 @@ function renderGroup(
     gap: "13px",
     gridTemplateColumns: "20px minmax(0, 1fr)"
   });
-  const toggle = bareIconButton(
+  const rows = groupEl.createDiv();
+  setStyles(rows, {
+    borderLeft: "1px solid #4E9F49",
+    display: expanded ? "block" : "none",
+    marginLeft: "9px",
+    padding: "8px 0 0 23px"
+  });
+  let toggle: HTMLButtonElement;
+  const setExpanded = (next: boolean): void => {
+    expanded = next;
+    rows.style.display = next ? "block" : "none";
+    setIcon(toggle, next ? "chevron-down" : "chevron-right");
+    toggle.setAttribute("aria-label", `${next ? t("collapse") : t("expand")} ${group.title}`);
+  };
+  const toggleExpanded = (): void => {
+    const next = !expanded;
+    setExpanded(next);
+    onToggle(next);
+  };
+  toggle = bareIconButton(
     heading,
     `${expanded ? t("collapse") : t("expand")} ${group.title}`,
     expanded ? "chevron-down" : "chevron-right",
-    () => {
-      expanded = !expanded;
-      rows.style.display = expanded ? "block" : "none";
-      const label = `${expanded ? t("collapse") : t("expand")} ${group.title}`;
-      toggle.setAttribute("aria-label", label);
-      setIcon(toggle, expanded ? "chevron-down" : "chevron-right");
-      onToggle(expanded);
-    },
+    toggleExpanded,
     11
   );
   setStyles(toggle, {
@@ -205,21 +226,18 @@ function renderGroup(
     height: "20px",
     width: "20px"
   });
-  setStyles(heading.createDiv({ text: group.title }), {
+  const title = heading.createDiv({ text: `${order}. ${group.title}` });
+  setStyles(title, {
     color: COLORS.text,
+    cursor: "pointer",
     fontSize: "14px",
     fontWeight: "650",
     lineHeight: "19px",
     overflowWrap: "anywhere"
   });
+  // The whole group title toggles too, not just the chevron button.
+  title.addEventListener("click", toggleExpanded);
 
-  const rows = groupEl.createDiv();
-  setStyles(rows, {
-    borderLeft: "1px solid #4E9F49",
-    display: expanded ? "block" : "none",
-    marginLeft: "9px",
-    padding: "8px 0 0 23px"
-  });
   for (const point of group.points) {
     const selected = point.id === selectedId;
     const item = rows.createEl("button", { attr: { title: t("selectPoint", { title: point.title }) } });
@@ -266,6 +284,7 @@ function renderGroup(
     });
     item.addEventListener("click", () => onSelect(point));
   }
+  return { title: group.title, collapse: () => setExpanded(false) };
 }
 
 function renderPointDetails(
@@ -307,40 +326,30 @@ function renderPointDetails(
   divider(card, "16px 0");
   sectionTitle(card, t("evidence"));
 
-  const source = card.createDiv();
-  setStyles(source, {
-    alignItems: "flex-start",
-    display: "flex",
-    fontSize: "12px",
-    lineHeight: "18px",
-    marginTop: "10px"
-  });
-  setStyles(source.createSpan({ text: t("sourcePrefix") }), {
-    color: "#639261",
-    flex: "0 0 auto",
-    fontWeight: "700"
-  });
-  const sourceLink = source.createEl("a", { text: point.evidence.section, href: "#" });
-  setStyles(sourceLink, {
-    color: COLORS.accent,
-    cursor: "pointer",
-    minWidth: "0",
-    overflowWrap: "anywhere",
-    textDecoration: "underline",
-    textDecorationColor: "#B8D9B4",
-    textUnderlineOffset: "2px",
-    whiteSpace: "normal"
-  });
-  sourceLink.addEventListener("click", (event) => {
-    event.preventDefault();
-    props.onOpenEvidence(point);
-  });
-  divider(card, "10px 0");
-  const excerpt = card.createDiv();
+  const excerpt = card.createDiv({ attr: { role: "link", tabindex: "0", title: t("openEvidence") } });
   setStyles(excerpt, {
     borderLeft: "3px solid #E0EEDF",
+    cursor: "pointer",
+    marginTop: "10px",
     overflowWrap: "anywhere",
-    paddingLeft: "12px"
+    paddingLeft: "12px",
+    textDecoration: "underline dashed",
+    textDecorationColor: "#B8D9B4",
+    textUnderlineOffset: "3px",
+    userSelect: "text"
+  });
+  excerpt.addEventListener("click", (event) => {
+    if (event.defaultPrevented) return;
+    const control = (event.target as Element | null)?.closest?.("a, button, input, select, textarea, summary, [role=link], [role=button]");
+    if (control && control !== excerpt) return;
+    const selection = excerpt.ownerDocument.getSelection();
+    if (selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(excerpt)) return;
+    props.onOpenEvidence(point);
+  });
+  excerpt.addEventListener("keydown", (event) => {
+    if (event.target !== excerpt || event.key !== "Enter" || event.repeat) return;
+    event.preventDefault();
+    props.onOpenEvidence(point);
   });
   // The excerpt is verbatim note text, so it keeps Markdown (bold, links, lists).
   props.renderMarkdown(excerpt, point.evidence.excerpt);

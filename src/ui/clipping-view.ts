@@ -224,12 +224,19 @@ export function renderArticleMaintenanceActions(parent: HTMLElement, props: Arti
   renderMoveButton(parent, props);
 }
 
-export function renderKnowledgePointsButton(parent: HTMLElement, onOpen: () => void): void {
-  headerIconButton(parent, t("knowledgePoints"), "network", onOpen);
+export function renderKnowledgePointsButton(parent: HTMLElement, count: number | null, onOpen: () => void): void {
+  const button = headerIconButton(parent, t("knowledgePoints"), "network", onOpen);
+  if ((count ?? 0) > 0) {
+    setStyles(button, {
+      backgroundColor: "var(--interactive-accent)",
+      borderColor: "var(--interactive-accent)",
+      color: "var(--text-on-accent)"
+    });
+  }
 }
 
-export function renderQuizButton(parent: HTMLElement, pending: boolean, hasAttempt: boolean, onOpen: () => void): void {
-  const label = pending ? t("quizGenerating") : hasAttempt ? t("viewQuizScore") : t("quiz");
+export function renderQuizButton(parent: HTMLElement, pending: boolean, hasQuiz: boolean, onOpen: () => void): void {
+  const label = pending ? t("quizGenerating") : hasQuiz ? t("viewQuiz") : t("quiz");
   const quiz = headerIconButton(parent, label, pending ? "loader-2" : "clipboard-check", () => {
     if (!pending) onOpen();
   });
@@ -246,7 +253,7 @@ export function renderQuizButton(parent: HTMLElement, pending: boolean, hasAttem
     }
     return;
   }
-  if (!hasAttempt) return;
+  if (!hasQuiz) return;
   setStyles(quiz, {
     backgroundColor: "var(--interactive-accent)",
     borderColor: "var(--interactive-accent)",

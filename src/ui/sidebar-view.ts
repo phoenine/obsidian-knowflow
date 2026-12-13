@@ -1,9 +1,10 @@
-import { ItemView, MarkdownRenderer, Notice, TFile, WorkspaceLeaf } from "obsidian";
+import { type HeadingCache, ItemView, MarkdownRenderer, MarkdownView, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import type KnowFlowPlugin from "../main";
 import { ARTICLE_CATEGORIES } from "../services/clipping/clipping-pipeline";
 import { createDailyTaskPlan, type DailyTaskCandidate } from "../services/learning/daily-tasks";
 import { summarizeWeeklyReviewActivity } from "../services/learning/review-activity";
 import { summaryHeadingKey } from "../services/learning/summary-guide";
+import { findSourceQuoteLines } from "../services/learning/source-quote";
 import { insertBelowCursor, noteSelection } from "../services/chat/editor-bridge";
 import { localDateKey } from "../services/core/local-date";
 import { KNOWFLOW_VIEW_TYPE, type ArticleStats, type ChatMessage, type ChatThread, type DailyReviewSession, type DailyTask, type DailyTaskPlan, type KnowledgePoint, type NoteSummary, type PipelineUiState, type QuizSession, type RelatedNote, type ViewContext } from "../types";
@@ -186,6 +187,17 @@ export class KnowFlowSidebarView extends ItemView {
     this.cancelSummaryPaint();
     const context = this.plugin.router.getContext();
     this.leaveChatIfArticleChanged(context);
+    // The knowledge-point page belongs to one article; switching articles returns to the new one.
+    if (this.knowledgePointView && context.activeFile && context.activeFile.path !== this.knowledgePointView.filePath) {
+      this.knowledgePointView = null;
+    }
+    // Article quizzes follow the same rule; a daily review spans articles, so it stays open.
+    if (this.quizSession && !this.quizSession.reviewDate && context.activeFile && context.activeFile.path !== this.quizSession.filePath) {
+      this.quizSession = null;
+    }
+    if (this.quizResults && context.activeFile && context.activeFile.path !== this.quizResults.filePath) {
+      this.quizResults = null;
+    }
     const root = this.containerEl.children[1] as HTMLElement;
     const nextContextKey = this.getRenderContextKey(context);
     const currentScroll = root.querySelector<HTMLElement>(".kf-content")?.scrollTop ?? 0;
@@ -544,7 +556,7 @@ export class KnowFlowSidebarView extends ItemView {
         await this.moveToCategory(file, category);
       },
       quizPending: this.quizController.isQuizPending(file.path) || this.quizOpenPath === file.path,
-      hasAttempt: (quiz?.answered ?? 0) > 0,
+      hasQuiz: (quiz?.total ?? 0) > 0,
       onShowKnowledgePoints: () => this.openKnowledgePoints(file),
       onOpenQuiz: () => void this.openQuiz(file),
       ...related
@@ -623,13 +635,30 @@ export class KnowFlowSidebarView extends ItemView {
 
   private async openKnowledgePointEvidence(file: TFile, point: KnowledgePoint): Promise<void> {
     this.knowledgePointView = { filePath: file.path, selectedPointId: point.id };
-    const heading = this.resolveEvidenceHeading(file, point.evidence.section);
     const leaf = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit)
       ?? this.app.workspace.getLeaf(false);
-    await leaf.openFile(file, {
-      active: true,
-      eState: { subpath: `#${heading}` }
-    });
+    await leaf.openFile(file, { active: true });
+    const view = leaf.view;
+    if (!(view instanceof MarkdownView) || view.file?.path !== file.path) return;
+
+    const cache = this.app.metadataCache.getFileCache(file);
+    const headings = cache?.headings ?? [];
+    const editing = view.getMode() === "source";
+    const content = editing ? view.editor.getValue() : view.getViewData();
+    const firstLine = (cache?.frontmatterPosition?.end.line ?? -1) + 1;
+    const lines = findSourceQuoteLines(content, point.evidence.excerpt, firstLine);
+    const line = resolveEvidenceLine(lines, headings, point.evidence.section);
+    if (line !== undefined && editing) {
+      const start = { line, ch: 0 };
+      view.editor.setCursor(start);
+      view.editor.scrollIntoView({ from: start, to: start }, true);
+      return;
+    }
+
+    const nearest = line === undefined ? undefined : headings.filter((heading) => heading.position.start.line <= line).pop();
+    const uniqueHeading = nearest && headings.filter((heading) => normalizeHeading(heading.heading) === normalizeHeading(nearest.heading)).length === 1;
+    const heading = uniqueHeading ? nearest.heading : this.resolveEvidenceHeading(file, point.evidence.section);
+    if (heading) leaf.setEphemeralState({ subpath: `#${heading}` });
   }
 
 
@@ -1201,8 +1230,15 @@ export class KnowFlowSidebarView extends ItemView {
     renderChatHistoryPopover(root, {
       threads,
       onClose: () => root.querySelector(".kf-chat-history-layer")?.remove(),
-      onOpen: (thread) => {
+      onOpen: async (thread) => {
         this.chatController.activeThread = thread;
+        // Follow the conversation's article so the editor and the chat agree.
+        const target = thread.filePath ? this.app.vault.getAbstractFileByPath(thread.filePath) : null;
+        if (target instanceof TFile && this.app.workspace.getActiveFile()?.path !== target.path) {
+          const leaf = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit)
+            ?? this.app.workspace.getLeaf(false);
+          await leaf.openFile(target, { active: false });
+        }
         this.render();
       }
     });
@@ -1723,6 +1759,19 @@ function startOfLocalWeek(date: Date): Date {
 
 function dailyTaskPlanKey(date: string, scopePath: string): string {
   return `${date}:${scopePath}`;
+}
+
+function resolveEvidenceLine(lines: number[], headings: HeadingCache[], section: string): number | undefined {
+  if (lines.length < 2) return lines[0];
+  const sectionKey = normalizeHeading(section);
+  const candidates = headings.filter((heading) => normalizeHeading(heading.heading) === sectionKey);
+  if (candidates.length !== 1) return undefined;
+
+  const heading = candidates[0];
+  const start = heading.position.start.line;
+  const end = headings.find((next) => next.position.start.line > start && next.level <= heading.level)?.position.start.line ?? Infinity;
+  const withinSection = lines.filter((line) => line >= start && line < end);
+  return withinSection.length === 1 ? withinSection[0] : undefined;
 }
 
 function normalizeHeading(value: string): string {

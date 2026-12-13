@@ -100,7 +100,7 @@ export class QuizController {
     try {
       const article = await this.app.vault.read(file);
       const groups = await this.plugin.ai.generateKnowledgePoints(file.basename, article);
-      const saved = await this.plugin.quizNotes.saveKnowledgePoints(file, this.getCategory(file), groups);
+      const saved = await this.plugin.quizNotes.saveKnowledgePoints(file, this.getCategory(file), groups, true);
       const loaded = await this.plugin.quizNotes.loadKnowledgePoints(file.path);
       this.knowledgePointCache.set(file.path, {
         groups: saved.groups,
