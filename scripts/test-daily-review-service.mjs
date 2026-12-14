@@ -17,7 +17,7 @@ await esbuild.build({
     setup(build) {
       build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "stub-obsidian" }));
       build.onLoad({ filter: /.*/, namespace: "stub-obsidian" }, () => ({
-        contents: "export class TFile { constructor(path, basename) { this.path = path; this.basename = basename; } }",
+        contents: "export class TFile { static [Symbol.hasInstance](file) { return typeof file?.basename === 'string'; } }",
         loader: "js"
       }));
     }

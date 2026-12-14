@@ -245,7 +245,7 @@ function tagTokens(frontmatter: string | null): string[] {
   const value = getFieldBlock(frontmatter, "tags");
   if (value === undefined) return [];
   const raw = Array.isArray(value) ? value.join("\n") : value;
-  return raw.split(/[\n,\[\]]+/)
+  return raw.split(/[\n,[\]]+/)
     .map((item) => item.replace(/^\s*-\s*/, "").trim().replace(/^#+/, "").replace(/^["']|["']$/g, ""))
     .filter(Boolean);
 }

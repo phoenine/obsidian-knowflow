@@ -2,6 +2,7 @@ import { Notice, TFile } from "obsidian";
 import type { App } from "obsidian";
 import type KnowFlowPlugin from "../../main";
 import type { ChatMessage, ChatThread, ChatUsage, ViewContext } from "../../types";
+import { selectRecentHistory, type ChatRequestMessage } from "../../services/chat/chat-context";
 import { prepareArticleForAi } from "../../services/clipping/managed-content";
 import { freshnessSelectionMatches, parseArticleUpdateReply, parseFreshnessRequest, renderFreshnessApplied, renderFreshnessCommit, renderFreshnessReview } from "../../services/chat/freshness-chat";
 import { parseCodeFormatApply } from "../../services/chat/code-format-chat";
@@ -25,6 +26,14 @@ interface PendingArticleEdit {
   messageId: string;
 }
 
+interface EditRequest {
+  file: TFile;
+  instruction: string;
+  conversation: ChatRequestMessage[];
+  selection?: NoteEditTarget;
+  preview: boolean;
+}
+
 interface PendingHighlight {
   file: TFile;
   snapshot: string;
@@ -35,6 +44,7 @@ interface PendingHighlight {
 
 export class ChatController {
   activeThread: ChatThread | null = null;
+  private failedEdits = new WeakMap<ChatThread, { messageId: string; request: EditRequest }>();
   private pendingFreshness = new WeakMap<ChatThread, PendingFreshnessReview>();
   private pendingArticleEdit = new WeakMap<ChatThread, PendingArticleEdit>();
   /** An answer that ends by asking whether to put it into the article. */
@@ -79,6 +89,9 @@ export class ChatController {
     if (this.isSending()) return;
     const now = new Date().toISOString();
     const thread = this.activeThread ?? createChatThread(context, file, now);
+    const failed = this.failedEdits.get(thread);
+    this.failedEdits.delete(thread);
+    const retry = !handlers.replay && /^(?:重试修改|再试一次|重试|retry(?: edit)?|try again)[。！.!]*$/i.test(question.trim());
     const userMessage = createChatMessage("user", question, now, "done");
     const assistantMessage = createChatMessage("assistant", "", now, "pending");
     thread.messages.push(userMessage, assistantMessage);
@@ -92,14 +105,22 @@ export class ChatController {
       const refreshMessage = () => {
         if (this.activeThread === thread) handlers.onContent(assistantMessage);
       };
-      const result = handlers.replay ? null
-        : (await this.handleFreshness(question, thread, file, assistantMessage, refreshMessage, (delta) => {
-          appendReasoning(assistantMessage, delta);
-          if (this.activeThread === thread) handlers.onReasoning(assistantMessage);
-        })) ?? await this.handleArticleEdit(question, thread, file, assistantMessage, refreshMessage, (delta) => {
-            appendReasoning(assistantMessage, delta);
-            if (this.activeThread === thread) handlers.onReasoning(assistantMessage);
-          }, handlers.selection);
+      const onReasoning = (delta: string) => {
+        appendReasoning(assistantMessage, delta);
+        if (this.activeThread === thread) handlers.onReasoning(assistantMessage);
+      };
+      let result: string | null = null;
+      if (retry && (failed || question.trim() === "重试修改")) {
+        assistantMessage.kind = "article-edit";
+        if (!failed || failed.messageId !== thread.messages.at(-3)?.id || failed.request.file !== file || !this.canEdit(thread, file)) {
+          result = t("articleEditExpired");
+        } else {
+          result = await this.generateArticleEdit(thread, assistantMessage, failed.request, refreshMessage, onReasoning);
+        }
+      } else if (!handlers.replay) {
+        result = (await this.handleFreshness(question, thread, file, assistantMessage, refreshMessage, onReasoning))
+          ?? await this.handleArticleEdit(question, thread, file, assistantMessage, refreshMessage, onReasoning, handlers.selection);
+      }
       if (result !== null) {
         assistantMessage.content = result;
       } else {
@@ -274,7 +295,11 @@ export class ChatController {
    * Only the last message can offer buttons; anything said after it closes them.
    */
   replyChoices(thread: ChatThread, message: ChatMessage): Array<{ label: string; reply: string }> {
-    if (thread.messages.at(-1) !== message || message.status !== "done") return [];
+    if (thread.messages.at(-1) !== message) return [];
+    if (this.failedEdits.get(thread)?.messageId === message.id && (message.status === "done" || message.status === "error")) {
+      return [{ label: t("articleEditRetry"), reply: "重试修改" }];
+    }
+    if (message.status !== "done") return [];
     const freshness = this.pendingFreshness.get(thread);
     if ((freshness?.messageId === message.id && !freshness.awaitingValidNumber)
       || this.pendingArticleEdit.get(thread)?.messageId === message.id
@@ -313,17 +338,8 @@ export class ChatController {
     return [summary, renderFreshnessReview(file.basename, next)].join("\n\n");
   }
 
-  /** The last ordinary answer. Reports and previews are not article text. */
-  private previousAnswer(thread: ChatThread, currentMessageId: string): string {
-    const offer = t("articleEditOffer");
-    for (let index = thread.messages.length - 1; index >= 0; index -= 1) {
-      const item = thread.messages[index];
-      if (item.id === currentMessageId || item.role !== "assistant") continue;
-      if (item.status !== "done" || item.kind || !item.content.trim()) return "";
-      const content = item.content.trimEnd();
-      return content.endsWith(offer) ? content.slice(0, -offer.length).trimEnd() : content;
-    }
-    return "";
+  clearEditRetry(thread: ChatThread): void {
+    this.failedEdits.delete(thread);
   }
 
   private canEdit(thread: ChatThread, file: TFile | null): boolean {
@@ -377,6 +393,8 @@ export class ChatController {
     if (highlightRequest) {
       return this.handleHighlightEdit(thread, file, message, refreshMessage, highlightRequest, previewRequest !== null);
     }
+    // submit already appended the new question and its pending answer.
+    const conversation = selectRecentHistory(thread.messages.slice(0, -2));
     let request = isArticleEditRequest(instruction);
     if (offerIsCurrent && isEditOfferAccepted(question)) {
       instruction = "按上一轮回答的具体建议补充文章。已有草稿就使用草稿。";
@@ -387,7 +405,7 @@ export class ChatController {
       if (isArticleEditQuestion(question) || parseArticleUpdateReply(question)
         || /^(?:好|可以|行|嗯|ok|yes)[。！.!\s]*$/i.test(question.trim())) return null;
       const intent = this.canEdit(thread, file) && this.plugin.ai.classifyArticleEdit
-        ? await this.plugin.ai.classifyArticleEdit(instruction, this.previousAnswer(thread, message.id))
+        ? await this.plugin.ai.classifyArticleEdit(instruction, conversation)
         : "none";
       if (intent === "ask") this.pendingEditOffer.set(thread, message.id);
       if (intent !== "edit") return null;
@@ -420,24 +438,48 @@ export class ChatController {
     if (!request) return t("articleEditNone");
 
     this.pendingArticleEdit.delete(thread);
+    return this.generateArticleEdit(thread, message, {
+      file, instruction, conversation, selection: offerIsCurrent ? undefined : selection, preview: previewRequest !== null
+    }, refreshMessage, onReasoning);
+  }
+
+  private async generateArticleEdit(
+    thread: ChatThread,
+    message: ChatMessage,
+    request: EditRequest,
+    refreshMessage: () => void,
+    onReasoning: (delta: string) => void
+  ): Promise<string> {
+    const { file, instruction, conversation, selection, preview } = request;
+    const progress = (stage: string) => {
+      message.content = stage;
+      refreshMessage();
+    };
+    // Only a failed proposal can be replayed. Never repeat a write that may have committed.
+    this.failedEdits.set(thread, { messageId: message.id, request });
     progress(t("readingArticle"));
     const content = await this.app.vault.read(file);
-    const located = articleEditTargets(content, instruction, offerIsCurrent ? undefined : selection);
-    if ("error" in located) return located.error;
+    const located = articleEditTargets(content, instruction, selection);
+    if ("error" in located) {
+      this.failedEdits.delete(thread);
+      return located.error;
+    }
     const proposal = await this.plugin.ai.proposeArticleEdits(
-      instruction,
-      content,
-      onReasoning,
-      this.previousAnswer(thread, message.id),
-      located.targets,
-      located.truncated
+      instruction, content, onReasoning, conversation, located.targets, located.truncated
     );
-    if (!proposal.edits) return t(proposal.byId && located.targets.every((target) => target.codeBlock) ? "codeEditInvalid" : "articleEditInvalid");
+    if (thread.messages.at(-1) !== message || this.failedEdits.get(thread)?.messageId !== message.id) {
+      return t("articleEditExpired");
+    }
+    if (!proposal.edits) {
+      if (proposal.failure === "articleEditClarify") this.failedEdits.delete(thread);
+      if (proposal.failure) return t(proposal.failure);
+      return t(proposal.byId && located.targets.every((target) => target.codeBlock) ? "codeEditInvalid" : "articleEditInvalid");
+    }
     const prepared = proposal.byId
       ? prepareTargetEdits(content, located.targets, proposal.edits)
       : chatEdits(content, proposal.edits, located.targets);
     if (!prepared.items.length) {
-      if (!prepared.rejected.length) return t(proposal.truncated ? "articleEditMissingLong" : "articleEditNone");
+      if (!prepared.rejected.length) return t(proposal.truncated ? "articleEditMissingLong" : "articleEditEmpty");
       if (proposal.truncated && prepared.rejected.some((item) => item.reason === "missing")) return t("articleEditMissingLong");
       const reason = prepared.rejected[0]?.reason;
       if (reason === "ambiguous") return t("articleEditAmbiguous");
@@ -445,7 +487,8 @@ export class ChatController {
       if (reason === "protected") return t("articleEditReasonProtected");
       return t("articleEditMissing");
     }
-    if (!previewRequest) {
+    this.failedEdits.delete(thread);
+    if (!preview) {
       const items = [...prepared.items];
       for (const rejected of prepared.rejected) items.splice(rejected.index, 0, { edits: [], skip: rejected.reason });
       return this.applyArticleEdit(thread, { file, items, messageId: message.id }, new Set(items.map((_, index) => index)), message, progress);
@@ -553,6 +596,7 @@ export class ChatController {
     if (this.pendingArticleEdit.get(thread)?.messageId === thread.messages[index + 1]?.id) {
       this.pendingArticleEdit.delete(thread);
     }
+    this.clearEditRetry(thread);
     thread.messages.splice(index, count);
     thread.updatedAt = new Date().toISOString();
     this.onStateChange();

@@ -7,7 +7,7 @@ const QUOTED_PROPERTY = /^["'](?:\\.|[^"'\\\r\n])+["'][ \t]*:/;
 const TRIVIA = /"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\x60(?:\\.|[^\x60\\])*\x60|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g;
 const ALIGNED_PROPERTY = /[ \t]{2,}(?=["'](?:\\.|[^"'\\\r\n])+["'][ \t]*:)/g;
 const VERBATIM_NODES = new Set(["String", "RegExp", "TemplateString", "JSXText", "LineComment", "BlockComment"]);
-const CONFIG_TOKEN = /[ \t]+|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[{}\[\],:]|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|(?:true|false|null)\b/g;
+const CONFIG_TOKEN = /[ \t]+|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[{}[\],:]|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|(?:true|false|null)\b/g;
 
 /** Expand one flat list of configuration properties without reserializing any values. */
 export function expandFlatPropertyList(source: string, language: string): string | undefined {

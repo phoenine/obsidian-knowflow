@@ -4,7 +4,7 @@ import { withTimeout } from "../ai/ai-transport";
 
 const EMBED = /!\[\[([^\]\n]+)\]\]|!\[((?:\\.|[^\]\\])*)\]\((<[^<>\n]+>(?:[ \t]+["'][^"']*["'])?|(?:\\.|[^()\\\n]|\([^()\n]*\))+?)\)/g;
 const LOCAL_IMAGE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico|heic)$/i;
-const PAGE_IMAGE_NOISE = /(?:^|[\/_\-.\s])(?:avatar|favicon|logo|qrcode|qr-code|emoji|loading)(?:$|[\/_\-.\s])/i;
+const PAGE_IMAGE_NOISE = /(?:^|[/_\-.\s])(?:avatar|favicon|logo|qrcode|qr-code|emoji|loading)(?:$|[/_\-.\s])/i;
 const IMAGE_LIMIT = 15 * 1024 * 1024;
 
 interface ImageReference {

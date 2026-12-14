@@ -425,7 +425,7 @@ function relation(parent: HTMLElement, iconName: string, label: string, ids: str
 }
 
 function pointMarker(selected: boolean, status: KnowledgePointStatus | undefined): HTMLSpanElement {
-  const marker = document.createElement("span");
+  const marker = createSpan();
   setStyles(marker, {
     alignItems: "center",
     backgroundColor: COLORS.surface,

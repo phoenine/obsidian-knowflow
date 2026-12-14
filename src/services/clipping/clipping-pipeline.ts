@@ -1,7 +1,7 @@
 import { Notice, TFile, normalizePath, parseYaml } from "obsidian";
 import type { App } from "obsidian";
 import { t } from "../../i18n";
-import type { ChatUsage, KnowFlowSettings } from "../../types";
+import type { KnowFlowSettings } from "../../types";
 import type { AiService } from "../ai/ai-service";
 import { protectedRanges } from "./protected-markdown";
 import { cleanupPromotionalNoise, removeCodeWatermarkLines } from "./cleanup-rules";
@@ -100,19 +100,6 @@ export class ClippingPipeline {
 
     const createdAttachments: TFile[] = [];
     let noteWritten = false;
-    // Per-stage usage makes prompt trimming measurable instead of estimated.
-    const usage = new Map<string, { requests: number; promptTokens: number; completionTokens: number; estimated: number }>();
-    const meter = (stage: string) => (item: ChatUsage): void => {
-      const entry = usage.get(stage) ?? { requests: 0, promptTokens: 0, completionTokens: 0, estimated: 0 };
-      entry.requests += 1;
-      entry.promptTokens += item.promptTokens;
-      entry.completionTokens += item.completionTokens;
-      if (item.estimated) entry.estimated += 1;
-      usage.set(stage, entry);
-    };
-    const logUsage = (): void => {
-      if (usage.size) console.info("KnowFlow: clipping token usage", { path: file.path, stages: Object.fromEntries(usage) });
-    };
     try {
       const sourcePath = file.path;
       await report(formatStep);
@@ -134,7 +121,7 @@ export class ClippingPipeline {
       await report(headingStep);
       // Heading edits never add or remove lines. Reuse the original boundaries for both cleanup passes.
       const protectedLines = headingProtectedLines(formatted);
-      const headings = await this.restoreHeadings(title, formatted, protectedLines, instructions, meter(headingStep));
+      const headings = await this.restoreHeadings(title, formatted, protectedLines, instructions);
       // Ordered-list markers are normalized only now: `一、背景` must still look like a section when headings are judged.
       // Numbering is a preference, not a plugin probe: keep the article's numbers unless the
       // user asked for clean headings and lets an auto-numbering plugin redo them.
@@ -145,7 +132,7 @@ export class ClippingPipeline {
       await report(headingStep, headings.applied > 0 ? "completed" : "skipped", headings.info);
 
       await report(codeStep);
-      const confirmation = await this.confirmCandidates(formatted, meter(codeStep));
+      const confirmation = await this.confirmCandidates(formatted);
       const codeBlocks = this.formatCodeBlocks(confirmation.content);
       formatted = codeBlocks.content;
       let text = this.normalizeFinalBody(formatted);
@@ -182,7 +169,7 @@ export class ClippingPipeline {
         await finishImagePlan();
         await report(translationStep);
         const { translations, untranslated } = await this.ai.translateEnglishParagraphs(
-          title, translationPlan.candidates, meter(translationStep)
+          title, translationPlan.candidates
         );
         text = this.normalizeFinalBody(applyTranslationDecisions(text, translationPlan.candidates, translations));
         if (untranslated.length) {
@@ -196,7 +183,7 @@ export class ClippingPipeline {
         await report(translationStep, translations.length ? "completed" : "skipped", translationInfo);
       }
 
-      propertyTask = this.proposeNoteProperties(title, text, meter(propertyStep));
+      propertyTask = this.proposeNoteProperties(title, text);
       const resolvedImagePlan = await finishImagePlan();
       await report(propertyStep);
       const repaired = await saveImageRepairs(this.app, sourcePath, text, resolvedImagePlan.repairs, createdAttachments);
@@ -246,11 +233,9 @@ export class ClippingPipeline {
       if (translationWarning) allWarnings.push(translationWarning);
       const warningText = allWarnings.length ? t("checkWarnings", { warnings: allWarnings.join("；") }) : "";
       const headingResult = headings.applied ? t("headingsAdjusted", { count: headings.applied }) : "";
-      logUsage();
       new Notice(t("organizedNotice", { headings: headingResult, images: imageResult, warnings: warningText }));
     } catch (error) {
-      logUsage();
-      if (!noteWritten) await Promise.allSettled(createdAttachments.map((attachment) => this.app.vault.delete(attachment)));
+      if (!noteWritten) await Promise.allSettled(createdAttachments.map((attachment) => this.app.fileManager.trashFile(attachment)));
       await this.store.setPipelineStatus({
         path: file.path,
         status: "failed",
@@ -297,10 +282,10 @@ export class ClippingPipeline {
     await this.app.vault.createFolder(targetFolder);
   }
 
-  private async proposeNoteProperties(title: string, content: string, onUsage: (usage: ChatUsage) => void) {
+  private async proposeNoteProperties(title: string, content: string) {
     if (typeof this.ai.proposeNoteProperties !== "function") return undefined;
     try {
-      return await this.ai.proposeNoteProperties(title, content, ARTICLE_CATEGORIES, onUsage);
+      return await this.ai.proposeNoteProperties(title, content, ARTICLE_CATEGORIES);
     } catch {
       return undefined;
     }
@@ -321,8 +306,7 @@ export class ClippingPipeline {
     title: string,
     content: string,
     protectedLines: Map<number, string>,
-    instructions: string,
-    onUsage: (usage: ChatUsage) => void
+    instructions: string
   ): Promise<{ content: string; applied: number; info?: string; warning?: string }> {
     if (typeof this.ai.restoreHeadingStructure !== "function") return { content, applied: 0 };
     const input = buildHeadingInput(content, protectedLines);
@@ -331,7 +315,7 @@ export class ClippingPipeline {
     }
     let edits: unknown[];
     try {
-      edits = await this.ai.restoreHeadingStructure(title, input, instructions, onUsage);
+      edits = await this.ai.restoreHeadingStructure(title, input, instructions);
     } catch {
       return { content, applied: 0, info: "模型调用失败，标题保持原样", warning: "标题结构模型调用失败，已保留原标题" };
     }
@@ -352,8 +336,7 @@ export class ClippingPipeline {
   }
 
   private async confirmCandidates(
-    content: string,
-    onUsage: (usage: ChatUsage) => void
+    content: string
   ): Promise<{ content: string; changed: number; notes: string[] }> {
     const candidates = collectUncertainCandidates(content);
     if (candidates.length === 0) return { content, changed: 0, notes: [] };
@@ -368,7 +351,7 @@ export class ClippingPipeline {
         const batch = batches[nextBatch];
         nextBatch += 1;
         try {
-          const matched = matchFormattingBatch(batch, await this.ai.confirmFormatting(batch, onUsage));
+          const matched = matchFormattingBatch(batch, await this.ai.confirmFormatting(batch));
           ignoredDecisions += matched.unknown;
           missingCandidates += matched.unresolved;
           decisions.push(...matched.decisions);
@@ -380,15 +363,6 @@ export class ClippingPipeline {
     });
     await Promise.all(workers);
     const edited = applyFormattingEdits(content, candidates, decisions, { allowCodeCorrections: true });
-    if (edited.reformats.size) {
-      const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-      // Log only sizes, never the code itself: the note may contain secrets.
-      console.info("KnowFlow: clipping code corrections", [...edited.reformats].map(([id, after]) => ({
-        id,
-        beforeChars: (byId.get(id)?.content ?? "").length,
-        afterChars: after.body.length
-      })));
-    }
     const stillMangled = collectCodeCandidates(edited.content).fencedCode.filter((candidate) => candidate.needsReformat).length;
     const notes = [
       failedBatches ? `${failedBatches} 批模型确认失败` : "",

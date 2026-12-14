@@ -388,7 +388,7 @@ function preservesCodeLayout(source: string, formatted: string, language: string
         const statement = next.trimStart();
         if (/:$/.test(previous) && /^(?:def|class|if|for|while|try|with)\b.*:$/.test(statement)) {
           hasJoinedStatements = true;
-        } else if (!/[:(\[,\s]$/.test(previous) && /^(?:return|raise|else|elif|except|finally)\b|^(?!(?:and|or|not|if|in|is)\b)[A-Za-z_]\w*\(/.test(statement)) {
+        } else if (!/[:([,\s]$/.test(previous) && /^(?:return|raise|else|elif|except|finally)\b|^(?!(?:and|or|not|if|in|is)\b)[A-Za-z_]\w*\(/.test(statement)) {
           hasJoinedStatements = true;
         }
         remaining = remaining.slice(next.length);
@@ -500,7 +500,7 @@ function isFlattenedLine(line: string): boolean {
   // The whole line, comments included: a clipper that glued code onto a `# ...` comment still flattened it.
   const text = line.trim();
   // A block opener followed by an indentation run on the same line: `def f(x):    return x`, `(    step`.
-  if (text.length >= 40 && (/[{(\[;]\s{4,}\S/.test(text) || /[)\]]\s*:\s{4,}\S/.test(text)
+  if (text.length >= 40 && (/[{([;]\s{4,}\S/.test(text) || /[)\]]\s*:\s{4,}\S/.test(text)
     || /\b(?:else|try|finally)\s*:\s{4,}\S/.test(text))) return true;
   if (text.length >= 60 && /,\s{4,}\S/.test(text)) return true;
   // Aligned columns merged onto one line.

@@ -25,20 +25,20 @@ export function normalizeQuote(value: string): string {
 }
 
 /** Returns the original line of each matching occurrence, preferring verbatim matches. */
-export function findSourceQuoteLines(content: string, excerpt: string, firstLine = 0): number[] {
+export function findSourceQuoteLines(content: string, excerpt: string, firstLine = 0, endLine?: number): number[] {
   const quote = excerpt.replace(/\r\n/g, "\n").trim();
   const normalized = normalizeQuote(quote);
   if (!isQuotable(normalized)) return [];
 
-  const lines = content.replace(/\r\n/g, "\n").split("\n").slice(firstLine);
+  const lines = content.replace(/\r\n/g, "\n").split("\n").slice(firstLine, endLine);
   const exact = matchingQuoteLines(lines, quote, "\n");
-  const matches = exact.length > 0 ? exact : matchingQuoteLines(unwrapQuoteLines(lines), normalized, " ");
+  const matches = exact.length > 0 ? exact : matchingQuoteLines(unwrapQuoteLines(lines, true), normalized, " ");
   return matches.map((line) => line + firstLine);
 }
 
-function unwrapQuoteLines(lines: string[]): string[] {
+function unwrapQuoteLines(lines: string[], forNavigation = false): string[] {
   const protectedLines = protectedLineIndices(protectedRanges(lines));
-  return lines.map((line, index) => protectedLines.has(index) ? line : unwrapInlineMarkup(line));
+  return lines.map((line, index) => protectedLines.has(index) ? line : unwrapInlineMarkup(line, forNavigation));
 }
 
 function matchingQuoteLines(lines: string[], quote: string, separator: "\n" | " "): number[] {
@@ -63,7 +63,7 @@ function matchingQuoteLines(lines: string[], quote: string, separator: "\n" | " 
   return matches;
 }
 
-function unwrapInlineMarkup(line: string): string {
+function unwrapInlineMarkup(line: string, forNavigation: boolean): string {
   const runs = /`+/g;
   let result = "";
   let last = 0;
@@ -71,13 +71,17 @@ function unwrapInlineMarkup(line: string): string {
     if (line[run.index - 1] === "\\") continue;
     const closing = inlineCodeClosingIndex(line, run.index, run[0]);
     if (closing < 0) continue;
-    result += unwrapProseMarkup(line.slice(last, run.index)) + line.slice(runs.lastIndex, closing);
+    result += unwrapProseMarkup(line.slice(last, run.index), forNavigation) + line.slice(runs.lastIndex, closing);
     last = runs.lastIndex = closing + run[0].length;
   }
-  return result + unwrapProseMarkup(line.slice(last));
+  return result + unwrapProseMarkup(line.slice(last), forNavigation);
 }
 
-function unwrapProseMarkup(text: string): string {
-  return text.replace(/<u>(.+?)<\/u>/gi, "$1")
+function unwrapProseMarkup(text: string, forNavigation: boolean): string {
+  const unwrapped = text.replace(/<u>(.+?)<\/u>/gi, "$1")
     .replace(/(^|[^\p{L}\p{N}\\*~=])(\*\*|==|~~|\*)(?=\S)(.*?\S)\2(?=$|[^\p{L}\p{N}*~=])/gu, "$1$3");
+  // In Chinese prose, bold words can touch adjacent characters without spaces.
+  return forNavigation
+    ? unwrapped.replace(/(^|\p{Script=Han}|[^\p{L}\p{N}\\*])\*\*(?=\S)([^*]*?\S)\*\*(?=$|\p{Script=Han}|[^\p{L}\p{N}*])/gu, "$1$2")
+    : unwrapped;
 }

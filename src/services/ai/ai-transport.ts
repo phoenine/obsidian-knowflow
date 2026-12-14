@@ -126,6 +126,7 @@ export class AiTransport {
     if (config.apiKey.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`;
 
     try {
+      // requestUrl buffers the body and does not expose a stream reader or AbortSignal.
       const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers,
@@ -288,15 +289,15 @@ export function parseJsonResponse<T>(text: string): T {
 
 export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    const timer = window.setTimeout(() => reject(new Error(message)), timeoutMs);
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         resolve(value);
       },
       (error) => {
-        clearTimeout(timer);
-        reject(error);
+        window.clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
       }
     );
   });

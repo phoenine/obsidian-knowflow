@@ -27,9 +27,9 @@ export function restoreClippedFence(body: string, language: string): string {
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   const restored = lines.map((line) => {
     if (language === "text") return line;
-    const unescaped = line.replace(/\\([\\`*_\[\]#])/g, "$1");
+    const unescaped = line.replace(/\\([\\`*_[\]#])/g, "$1");
     return language === "markdown" || language === "md" ? unescaped
-      : unescaped.replace(/^　+/, (indent) => "  ".repeat(indent.length));
+      : unescaped.replace(/^\u3000+/, (indent) => "  ".repeat(indent.length));
   });
   const maxFence = restored.reduce((max, line) => Math.max(max, /^ {0,3}(`+)/.exec(line)?.[1].length ?? 0), 2);
   const fence = "`".repeat(maxFence + 1);

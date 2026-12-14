@@ -174,6 +174,25 @@ assert.deepEqual(parsedSaved.messages.map(({ role, content }) => ({ role, conten
   assert.equal(saved.messages[1].kind, "article-freshness");
 }
 
+{
+  const [question, answer] = thread.messages;
+  const messages = [
+    question, answer,
+    { ...question, content: "把刚才的回答写入文章" },
+    { ...answer, kind: "article-edit", content: "修改失败" },
+    { ...question, content: "检查时效" },
+    { ...answer, kind: "article-freshness", content: "时效报告" }
+  ];
+  const saved = parseThread(renderThread({ ...thread, messages }));
+  assert.equal(saved.messages[3].kind, "article-edit");
+  const current = { ...question, content: "展开说说" };
+  const context = buildChatRequestMessages("文章", "", [...saved.messages, current]).slice(2);
+  assert.deepEqual(context, [question, answer, current].map(({ role, content }) => ({ role, content })));
+  const oversized = [question, answer].map((item) => ({ ...item, content: "长".repeat(6100) }));
+  const bounded = buildChatRequestMessages("文章", "", [...oversized, question, answer, current]).slice(2);
+  assert.deepEqual(bounded, context, "never retain only half of an earlier turn");
+}
+
 const copilotNote = `---
 epoch: 1777368022799
 modelKey: Qwen/QwQ-32B|3rd party (openai-format)

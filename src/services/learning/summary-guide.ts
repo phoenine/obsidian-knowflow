@@ -4,7 +4,7 @@ import { protectedLineIndices, protectedRanges } from "../clipping/protected-mar
 import { normalizeQuote } from "./source-quote";
 
 const GUIDE_TITLE = "**章节导读**";
-const GUIDE_LINE = /^- \[\[#([^|\[\]]+)\|([^|\[\]]+)\]\]　(.+)$/;
+const GUIDE_LINE = /^- \[\[#([^|[\]]+)\|([^|[\]]+)\]\]\u3000(.+)$/;
 const ATX_HEADING = /^ {0,3}#{1,6}[ \t]+(.+)$/;
 
 export function summaryHeadingKey(heading: string): string {
@@ -19,7 +19,7 @@ export function getSummaryHeadings(markdown: string): string[] {
     if (protectedLines.has(index)) continue;
     const atx = ATX_HEADING.exec(line);
     const heading = atx && normalizeQuote(atx[1].replace(/[ \t]+#+[ \t]*$/, ""));
-    if (!heading || /[#|^\[\]<>]|%%/.test(heading)) continue;
+    if (!heading || /[#|^[\]<>]|%%/.test(heading)) continue;
     const key = summaryHeadingKey(heading);
     headings.set(key, headings.has(key) ? null : heading);
   }
@@ -28,7 +28,7 @@ export function getSummaryHeadings(markdown: string): string[] {
 
 export function formatSummaryGuide(guide: readonly SummaryGuideEntry[]): string {
   return guide.length ? [GUIDE_TITLE, "", ...guide.map(({ heading, label, detail }) =>
-    `- [[#${heading}|${label}]]　${detail}`
+    `- [[#${heading}|${label}]]\u3000${detail}`
   )].join("\n") : "";
 }
 

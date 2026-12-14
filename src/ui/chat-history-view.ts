@@ -6,7 +6,8 @@ import { bindButtonAction, setStyles, text } from "./dom";
 interface ChatHistoryViewProps {
   threads: ChatThread[];
   onClose: () => void;
-  onOpen: (thread: ChatThread) => void;
+  onOpen: (thread: ChatThread) => Promise<void>;
+  onOpenError: (error: unknown) => void;
 }
 
 export function renderChatHistoryPopover(root: HTMLElement, props: ChatHistoryViewProps): void {
@@ -103,7 +104,9 @@ export function renderChatHistoryPopover(root: HTMLElement, props: ChatHistoryVi
         textOverflow: "ellipsis",
         whiteSpace: "nowrap"
       });
-      bindButtonAction(card, () => props.onOpen(thread));
+      bindButtonAction(card, () => {
+        void props.onOpen(thread).catch(props.onOpenError);
+      });
     }
   };
   search.addEventListener("input", () => renderList(search.value));

@@ -830,7 +830,7 @@ function emphasizeArticleProse(value: string): string {
 function knowledgeNote(update: FreshnessUpdate, checkedOn: string, newline: string): string {
   const lines = [`> [!note] KnowFlow 知识更新 · ${checkedOn}`];
   const body = update.action === "删除"
-    ? [`**已删除**　${update.before}`]
+    ? [`**已删除**\u3000${update.before}`]
     : update.action === "补充"
       ? emphasizeArticleProse(update.after).split(/\r?\n/)
       : ["*原文已按依据更新。*"];

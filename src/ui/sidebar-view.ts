@@ -646,8 +646,7 @@ export class KnowFlowSidebarView extends ItemView {
     const editing = view.getMode() === "source";
     const content = editing ? view.editor.getValue() : view.getViewData();
     const firstLine = (cache?.frontmatterPosition?.end.line ?? -1) + 1;
-    const lines = findSourceQuoteLines(content, point.evidence.excerpt, firstLine);
-    const line = resolveEvidenceLine(lines, headings, point.evidence.section);
+    const line = resolveEvidenceLine(content, firstLine, headings, point.evidence);
     if (line !== undefined && editing) {
       const start = { line, ch: 0 };
       view.editor.setCursor(start);
@@ -850,7 +849,7 @@ export class KnowFlowSidebarView extends ItemView {
         answer.textContent = message.content || t("waitingModel");
       }
 
-      if (message.status === "done") this.renderChatChoices(assistant, thread, message, file instanceof TFile ? file : null);
+      if (message.status === "done" || message.status === "error") this.renderChatChoices(assistant, thread, message, file instanceof TFile ? file : null);
 
       if (message.status === "pending" || message.status === "streaming") {
         this.streamingAnswerEl = answer;
@@ -1017,7 +1016,9 @@ export class KnowFlowSidebarView extends ItemView {
       },
       onSubmit: (question: string) => void this.submitChat(question, context, file),
       onSaveNote: () => void this.chatController.saveActiveThread(),
-      onOpenHistory: () => void this.openChatHistory(),
+      onOpenHistory: () => {
+        void this.openChatHistory().catch((error: unknown) => this.reportChatHistoryError(error));
+      },
       onToggleVaultSearch: () => {
         if (!this.vaultSearchEnabled && !this.plugin.semanticIndex.isReady()) {
           new Notice(t("buildIndexFirst"));
@@ -1219,6 +1220,10 @@ export class KnowFlowSidebarView extends ItemView {
   }
 
 
+  private reportChatHistoryError(error: unknown): void {
+    new Notice(t("openChatHistoryFailed", { message: error instanceof Error ? error.message : String(error) }));
+  }
+
   private async openChatHistory(): Promise<void> {
     const root = this.containerEl.children[1] as HTMLElement;
     const existing = root.querySelector(".kf-chat-history-layer");
@@ -1230,6 +1235,7 @@ export class KnowFlowSidebarView extends ItemView {
     renderChatHistoryPopover(root, {
       threads,
       onClose: () => root.querySelector(".kf-chat-history-layer")?.remove(),
+      onOpenError: (error) => this.reportChatHistoryError(error),
       onOpen: async (thread) => {
         this.chatController.activeThread = thread;
         // Follow the conversation's article so the editor and the chat agree.
@@ -1561,6 +1567,7 @@ export class KnowFlowSidebarView extends ItemView {
     const previousPath = this.chatWorkspacePath;
     this.chatWorkspacePath = activePath;
     if (!thread || previousPath === undefined || previousPath === activePath || thread.filePath === activePath) return;
+    this.chatController.clearEditRetry(thread);
     if (thread.filePath) {
       this.collapsedChats.set(`${thread.sourceMode}:${thread.filePath}`, {
         draft: this.composerDraft,
@@ -1761,17 +1768,23 @@ function dailyTaskPlanKey(date: string, scopePath: string): string {
   return `${date}:${scopePath}`;
 }
 
-function resolveEvidenceLine(lines: number[], headings: HeadingCache[], section: string): number | undefined {
-  if (lines.length < 2) return lines[0];
-  const sectionKey = normalizeHeading(section);
+function resolveEvidenceLine(
+  content: string,
+  firstLine: number,
+  headings: HeadingCache[],
+  evidence: KnowledgePoint["evidence"]
+): number | undefined {
+  const sectionKey = normalizeHeading(evidence.section);
   const candidates = headings.filter((heading) => normalizeHeading(heading.heading) === sectionKey);
-  if (candidates.length !== 1) return undefined;
-
-  const heading = candidates[0];
-  const start = heading.position.start.line;
-  const end = headings.find((next) => next.position.start.line > start && next.level <= heading.level)?.position.start.line ?? Infinity;
-  const withinSection = lines.filter((line) => line >= start && line < end);
-  return withinSection.length === 1 ? withinSection[0] : undefined;
+  if (candidates.length === 1) {
+    const heading = candidates[0];
+    const start = heading.position.start.line;
+    const end = headings.find((next) => next.position.start.line > start && next.level <= heading.level)?.position.start.line;
+    const withinSection = findSourceQuoteLines(content, evidence.excerpt, Math.max(start + 1, firstLine), end);
+    if (withinSection.length > 0) return withinSection.length === 1 ? withinSection[0] : undefined;
+  }
+  const lines = findSourceQuoteLines(content, evidence.excerpt, firstLine);
+  return lines.length === 1 ? lines[0] : undefined;
 }
 
 function normalizeHeading(value: string): string {

@@ -205,7 +205,11 @@ export class QuizNoteService {
     if (!(file instanceof TFile)) throw new Error(`Quiz note not found: ${quizPath}`);
     const correct = selectedKey === correctAnswerKey;
     await this.updateQuizFile(file, (current) => {
-      if (expectedQuestion && parseQuizEntries(current, "")[displayIndex - 1]?.question.question !== expectedQuestion) {
+      const question = parseQuizEntries(current, "").find((entry) => entry.displayIndex === displayIndex)?.question;
+      if (!question
+        || (expectedQuestion && question.question !== expectedQuestion)
+        || question.answerKey !== correctAnswerKey
+        || !question.options.some((option) => option.key === selectedKey)) {
         throw new Error("题库内容已变化，请刷新后重试。");
       }
       const patched = applyQuizAnswer(current, displayIndex, selectedKey, correct, localDateKey(new Date()));

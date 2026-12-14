@@ -48,11 +48,21 @@ const { ChatNoteService } = await import(pathToFileURL(join(tempDir, "chat-note-
 
 {
   const file = { path: "Articles/Harness.md" };
-  const source = "## 第一章\n同一段摘录。\n## 第二章\n### 目标小节\n同一段摘录。\n\n引用的第二段。";
+  const source = [
+    "## 第一章",
+    "同一段摘录。",
+    "发布前必须完成审核。",
+    "## 第二章",
+    "### 目标小节",
+    "同一段摘录。",
+    "",
+    "引用的第二段。",
+    "发布前必须完成**审核**。"
+  ].join("\n");
   const headings = [
     { heading: "第一章", level: 2, position: { start: { line: 0 } } },
-    { heading: "第二章", level: 2, position: { start: { line: 2 } } },
-    { heading: "目标小节", level: 3, position: { start: { line: 3 } } }
+    { heading: "第二章", level: 2, position: { start: { line: 3 } } },
+    { heading: "目标小节", level: 3, position: { start: { line: 4 } } }
   ];
   let mode = "source";
   const actions = [];
@@ -81,14 +91,22 @@ const { ChatNoteService } = await import(pathToFileURL(join(tempDir, "chat-note-
   };
   const open = (excerpt, section = "第二章") => sidebar.openKnowledgePointEvidence(file, { id: "point", evidence: { excerpt, section } });
 
-  const position = { line: 4, ch: 0 };
+  const position = { line: 5, ch: 0 };
   await open("同一段摘录。\n\n引用的第二段。");
   assert.deepEqual(actions.splice(0), [position, { from: position, to: position, center: true }]);
   await open("同一段摘录。");
   assert.deepEqual(actions.splice(0), [position, { from: position, to: position, center: true }]);
+  const boldQuotePosition = { line: 8, ch: 0 };
+  await open("发布前必须完成审核。");
+  assert.deepEqual(actions.splice(0), [boldQuotePosition, { from: boldQuotePosition, to: boldQuotePosition, center: true }]);
+  const relocatedQuotePosition = { line: 7, ch: 0 };
+  await open("引用的第二段。", "第一章");
+  assert.deepEqual(actions.splice(0), [relocatedQuotePosition, { from: relocatedQuotePosition, to: relocatedQuotePosition, center: true }]);
 
   mode = "preview";
   await open("同一段摘录。\n\n引用的第二段。");
+  assert.deepEqual(actions.splice(0), [{ subpath: "#目标小节" }]);
+  await open("发布前必须完成审核。");
   assert.deepEqual(actions.splice(0), [{ subpath: "#目标小节" }]);
   await open("已经改掉的原文摘录。");
   assert.deepEqual(actions.splice(0), [{ subpath: "#第二章" }]);
@@ -1003,9 +1021,9 @@ function chatElement(tag = "div", props = {}, elements = []) {
 
   controller.activeThread = null;
   const sampleCode = "```c\nstruct vb2_queue { int type; };\n```";
-  plugin.ai.proposeArticleEdits = async (instruction, _article, _onReasoning, previousReply) => {
+  plugin.ai.proposeArticleEdits = async (instruction, _article, _onReasoning, conversation) => {
     assert.equal(instruction, "在文章中补充一些代码块示例");
-    assert.equal(previousReply, "", "a fresh thread has no earlier answer to insert");
+    assert.deepEqual(conversation, [], "a fresh thread has no earlier answer to insert");
     return { edits: [{ ...insertion, text: sampleCode }], truncated: false };
   };
   const inserted = await ask("在文章中补充一些代码块示例");
@@ -1020,9 +1038,9 @@ function chatElement(tag = "div", props = {}, elements = []) {
   const explainedCode = await ask("这个应该是代码块吧？");
   assert.deepEqual(controller.replyChoices(controller.activeThread, explainedCode), []);
   assert.ok(body.endsWith(`\n${flat}\n`));
-  plugin.ai.proposeArticleEdits = async (instruction, _article, _onReasoning, previousReply) => {
+  plugin.ai.proposeArticleEdits = async (instruction, _article, _onReasoning, conversation) => {
     assert.equal(instruction, "帮我更新代码块到文章中");
-    assert.equal(previousReply, sampleCode);
+    assert.deepEqual(conversation, [{ role: "user", content: "这个应该是代码块吧？" }, { role: "assistant", content: sampleCode }]);
     return { edits: [{ op: "replace", anchor: flat, text: sampleCode }], truncated: false };
   };
   body = body.replace(`${sampleCode}\n\n`, "");
@@ -1037,9 +1055,9 @@ function chatElement(tag = "div", props = {}, elements = []) {
   assert.match(offer.content, /可以补一句为什么需要队列。\n\n要把这些内容写进文章吗？$/);
   assert.deepEqual(controller.replyChoices(controller.activeThread, offer), [{ label: "更新", reply: "更新" }, { label: "不用", reply: "不用" }]);
   assert.doesNotMatch(body, /在 AD 审计中的位置/);
-  plugin.ai.proposeArticleEdits = async (instruction, _article, _onReasoning, previousReply) => {
+  plugin.ai.proposeArticleEdits = async (instruction, _article, _onReasoning, conversation) => {
     assert.match(instruction, /上一轮回答/);
-    assert.equal(previousReply, "可以补一句为什么需要队列。", "the offer question is not article text");
+    assert.deepEqual(conversation, [{ role: "user", content: "这篇内容有点少" }, { role: "assistant", content: "可以补一句为什么需要队列。" }], "the offer question is not article text");
     return { edits: [insertion], truncated: false };
   };
   const accepted = await ask("更新");
@@ -1115,6 +1133,64 @@ function chatElement(tag = "div", props = {}, elements = []) {
   assert.equal(numberedEdit.kind, "article-edit");
   assert.match(numberedEdit.content, /已写入 1 处修改/);
   assert.equal(body, "1. 甲项。\n2. 乙项已修改。\n");
+
+  controller.activeThread = null;
+  const instruction = "把你的这个建议和想法更新到文章中";
+  const conversation = [
+    { role: "user", content: "这篇文章有价值吗？" },
+    { role: "assistant", content: "第一点是检查格式，第二点是逐项验收。" },
+    { role: "user", content: "第二点展开说说。" },
+    { role: "assistant", content: "目标清单应附上验收标准。" }
+  ];
+  plugin.ai.classifyArticleEdit = async (question, history) => {
+    if (question !== instruction) return "none";
+    assert.deepEqual(history, conversation);
+    return "edit";
+  };
+  answerWith(conversation[1].content);
+  await ask(conversation[0].content);
+  answerWith(conversation[3].content);
+  await ask(conversation[2].content);
+  let attempts = 0;
+  const original = body;
+  plugin.ai.proposeArticleEdits = async (command, article, _reasoning, history) => {
+    assert.equal(command, instruction);
+    assert.deepEqual(history, conversation);
+    attempts += 1;
+    if (attempts === 1) return { edits: null, failure: "articleEditBadJson" };
+    assert.ok(article.includes("新加的段落。"), "retry reads the latest note");
+    return { edits: [{ op: "insert", anchor: "新加的段落。", at: "after", text: conversation[3].content }] };
+  };
+  const failure = await ask(instruction);
+  assert.match(failure.content, /解析.*JSON/);
+  assert.equal(body, original);
+  assert.deepEqual(controller.replyChoices(controller.activeThread, failure).map(({ reply }) => reply), ["重试修改"]);
+  body += "\n新加的段落。\n";
+  const retry = await ask("再试一次");
+  assert.match(retry.content, /已写入 1 处修改/);
+  assert.ok(body.includes(conversation[3].content));
+  assert.deepEqual(controller.replyChoices(controller.activeThread, retry), []);
+  const successBody = body;
+  await ask("重试修改");
+  assert.equal(attempts, 2, "a successful write cannot be replayed");
+  assert.equal(body, successBody);
+
+  attempts = 0;
+  const failedPreview = await ask("先预览，" + instruction);
+  assert.match(failedPreview.content, /解析.*JSON/);
+  const retriedPreview = await ask("重试修改");
+  assert.match(retriedPreview.content, /要把这次修改写回文章吗/);
+  assert.equal(body, successBody, "a retry cannot upgrade preview permission to write");
+  await ask("不用");
+
+  attempts = 0;
+  await ask(instruction);
+  controller.deleteTurn(controller.activeThread, controller.activeThread.messages[0].id);
+  assert.deepEqual(controller.replyChoices(controller.activeThread, controller.activeThread.messages.at(-1)), []);
+  await ask("重试修改");
+  assert.equal(attempts, 1);
+  assert.equal(body, successBody);
+
 }
 
 await rm(tempDir, { recursive: true, force: true });

@@ -1,6 +1,6 @@
 import { normalizePath } from "obsidian";
 import type { App } from "obsidian";
-import type { ChatThread } from "../../types";
+import type { ChatMessage, ChatThread } from "../../types";
 import { protectedLineIndices, protectedRanges } from "../clipping/protected-markdown";
 
 const FRESHNESS_MARKER = "<!-- knowflow-chat:article-freshness -->";
@@ -61,7 +61,7 @@ export function renderThread(thread: ChatThread): string {
     ""
   ];
   for (const message of thread.messages) {
-    const kind = message.kind === "article-freshness" ? ":article-freshness" : "";
+    const kind = message.kind ? `:${message.kind}` : "";
     lines.push(`<!-- knowflow-turn-${turnMarker}${kind} -->`);
     lines.push(`**${message.role === "user" ? "user" : "ai"}**: ${message.role === "user" ? message.content.trim() : ""}`);
     lines.push("");
@@ -115,11 +115,11 @@ function formatTimestamp(value: string): string {
 }
 
 function parseSavedMessages(body: string, marker: string): ChatThread["messages"] {
-  const turns = [...body.matchAll(new RegExp(`^<!-- knowflow-turn-${marker}(:article-freshness)? -->$`, "gm"))];
+  const turns = [...body.matchAll(new RegExp(`^<!-- knowflow-turn-${marker}(?::(article-freshness|article-edit))? -->$`, "gm"))];
   return turns.flatMap((turn, index) => {
     const start = (turn.index ?? 0) + turn[0].length;
     const block = body.slice(start, turns[index + 1]?.index).trim();
-    return parseMessage(block, index, turn[1] ? "article-freshness" : undefined);
+    return parseMessage(block, index, turn[1] as ChatMessage["kind"]);
   });
 }
 
@@ -130,7 +130,7 @@ function parseCopilotMessages(body: string): ChatThread["messages"] {
   return starts.flatMap((start, index) => parseMessage(lines.slice(start, starts[index + 1]).join("\n"), index, undefined, true));
 }
 
-function parseMessage(block: string, index: number, kind?: "article-freshness", legacy = false): ChatThread["messages"] {
+function parseMessage(block: string, index: number, kind?: ChatMessage["kind"], legacy = false): ChatThread["messages"] {
   const header = /^\*\*(user|ai)\*\*:[ \t]*/.exec(block);
   if (!header) return [];
   const role = header[1] === "user" ? "user" : "assistant";
@@ -192,7 +192,7 @@ function parseTimestamp(value: string | undefined): Date | null {
 
 function toEpoch(value: string | undefined): number | null {
   const epoch = Number(value);
-  return Number.isFinite(epoch) && epoch > 0 ? epoch : null;
+  return epoch > 0 && Number.isFinite(new Date(epoch).getTime()) ? epoch : null;
 }
 
 function messageEpoch(message: ChatThread["messages"][number] | undefined): number | null {

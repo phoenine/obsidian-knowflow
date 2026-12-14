@@ -35,7 +35,7 @@ export class KnowledgeStore {
     this.data = {
       ...structuredClone(EMPTY_DATA),
       ...persisted
-    } as StoredData;
+    };
 
     const legacyKeys = [
       "summaries",

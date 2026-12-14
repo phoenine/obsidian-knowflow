@@ -117,7 +117,7 @@ const correction = { before: "默认版本是 v1", after: "默认版本是 v2", 
 const toResponse = (value) => ({ status: 200, json: { choices: [{ message: { content: JSON.stringify(value) } }] } });
 const model = { runtime: "ollama", apiBaseUrl: "http://localhost/v1", apiKey: "", model: "fixture" };
 const requests = [];
-globalThis.window = { moment: () => ({ format: () => "2026-11-23" }) };
+globalThis.window = { setTimeout, clearTimeout, moment: () => ({ format: () => "2026-11-23" }) };
 globalThis.knowflowRequest = async ({ url, body, headers }) => {
   if (url === "https://api.deepseek.com/v1/tools/search") {
     assert.equal(headers.Authorization, "Bearer fixture");
@@ -971,6 +971,22 @@ assert.match(retiredText, /\*\*已删除\*\*/);
       { id: "paragraph-9", op: "delete" }, { id: "paragraph-4", op: "insert", content: "缺少位置" },
       { id: "code-7", op: "delete" }, { id: "list-3", op: "unknown", content: "改动" }
     ]) assert.equal((await proposeMixed([bad])).edits, null);
+    const conversation = [
+      { role: "user", content: "还有什么不足？" },
+      { role: "assistant", content: "每个目标需要验收标准。" }
+    ];
+    answer = JSON.stringify({ edits: [{ id: "paragraph-6", op: "insert", at: "after", content: conversation[1].content }] });
+    const fromChat = await editing.proposeArticleEdits("补充刚才的建议", mixed, () => {}, conversation, located.targets);
+    const editInput = JSON.parse(bodies.at(-1).messages.at(-1).content);
+    assert.deepEqual(editInput.conversation, conversation);
+    assert.deepEqual(editInput.responseShape.edits.map(({ op }) => op), ["insert", "replace", "delete"]);
+    assert.equal(fromChat.edits[5].content, conversation[1].content);
+    assert.equal((await proposeMixed([{ id: "paragraph-999", op: "delete" }])).failure, "articleEditBadId");
+    assert.equal((await proposeMixed([{ id: "paragraph-6", op: "insert", text: "错误字段" }])).failure, "articleEditBadShape");
+    answer = "{";
+    assert.equal((await editing.proposeArticleEdits("补充刚才的建议", mixed, () => {}, conversation, located.targets)).failure, "articleEditBadJson");
+    answer = JSON.stringify({ clarify: true });
+    assert.equal((await editing.proposeArticleEdits("补充刚才的建议", mixed, () => {}, conversation, located.targets)).failure, "articleEditClarify");
     const code = "```c\nstruct vb2_queue { int type; };\n```";
     const codeEdits = [
       { op: "replace", anchor: "结构体。", text: code },

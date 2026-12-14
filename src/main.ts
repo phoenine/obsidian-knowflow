@@ -1,4 +1,4 @@
-import { normalizePath, Notice, Plugin, TFile, TFolder, WorkspaceLeaf } from "obsidian";
+import { normalizePath, Notice, Plugin, TFile, TFolder } from "obsidian";
 import { AiService } from "./services/ai/ai-service";
 import { ArticleLearningService } from "./services/learning/article-learning-service";
 import { ChatNoteService } from "./services/chat/chat-note-service";
@@ -75,7 +75,7 @@ export default class KnowFlowPlugin extends Plugin {
     this.registerView(KNOWFLOW_VIEW_TYPE, (leaf) => new KnowFlowSidebarView(leaf, this));
 
     const ribbon = this.addRibbonIcon("brain", t("openKnowflow"), () => {
-      void this.activateView();
+      void this.activateView().catch((error: unknown) => this.reportOpenViewError(error));
     });
     ribbon.classList.add("kf-pressable");
     enableButtonFeedback(ribbon);
@@ -84,7 +84,9 @@ export default class KnowFlowPlugin extends Plugin {
     this.addCommand({
       id: "open-sidebar",
       name: t("commandOpen"),
-      callback: () => void this.activateView()
+      callback: () => {
+        void this.activateView().catch((error: unknown) => this.reportOpenViewError(error));
+      }
     });
 
     this.addCommand({
@@ -241,17 +243,22 @@ export default class KnowFlowPlugin extends Plugin {
     await this.dataManager.update((root) => withoutPlaintextModelKeys({ ...root, settings: this.settings }));
   }
 
+  private reportOpenViewError(error: unknown): void {
+    new Notice(t("openKnowflowFailed", { message: error instanceof Error ? error.message : String(error) }));
+  }
+
   async activateView(): Promise<void> {
     const existing = this.app.workspace.getLeavesOfType(KNOWFLOW_VIEW_TYPE)[0];
     if (existing) {
-      this.app.workspace.revealLeaf(existing);
+      await this.app.workspace.revealLeaf(existing);
       this.refreshView();
       return;
     }
 
-    const leaf = this.app.workspace.getRightLeaf(false) as WorkspaceLeaf;
+    const leaf = this.app.workspace.getRightLeaf(false);
+    if (!leaf) throw new Error(t("openKnowflowSidebarUnavailable"));
     await leaf.setViewState({ type: KNOWFLOW_VIEW_TYPE, active: true });
-    this.app.workspace.revealLeaf(leaf);
+    await this.app.workspace.revealLeaf(leaf);
   }
 
   refreshView(): void {
@@ -275,7 +282,7 @@ function normalizeSettings(savedSettings: unknown): KnowFlowSettings {
   const legacyApiKey = typeof saved.apiKey === "string" ? saved.apiKey : undefined;
   const summaryModel = normalizeModelConfig(saved.summaryModel, DEFAULT_SETTINGS.summaryModel, legacyRuntime, legacyBaseUrl, legacyApiKey);
 
-  const settings = {
+  const settings: KnowFlowSettings = {
     ...DEFAULT_SETTINGS,
     ...saved,
     dailyReviewQuestionCap: normalizePositiveInt(
@@ -296,7 +303,7 @@ function normalizeSettings(savedSettings: unknown): KnowFlowSettings {
       saved.semanticIndexExcludeFolders,
       DEFAULT_SETTINGS.semanticIndexExcludeFolders
     ),
-    language: (saved.language === "en" ? "en" : "zh") as KnowFlowSettings["language"],
+    language: saved.language === "en" ? "en" : "zh",
     deepseekSearchEnabled: saved.deepseekSearchEnabled === true
   };
   delete (settings as typeof settings & { apiKey?: unknown }).apiKey;

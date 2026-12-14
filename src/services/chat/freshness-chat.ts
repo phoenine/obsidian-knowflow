@@ -126,10 +126,10 @@ function renderFreshnessUpdate(index: number, update: FreshnessReview["updates"]
   const parts = [`**${index + 1}** · **${update.action}** · *${markdownText(update.status)}*`];
   if (update.before) parts.push(`**原文**\n> ${markdownText(update.before)}`);
   if (update.action !== "删除" && update.after) parts.push(`**建议**\n${emphasizeProse(update.after)}`);
-  if (update.reason) parts.push(`*说明*　${markdownText(update.reason)}`);
+  if (update.reason) parts.push(`*说明*\u3000${markdownText(update.reason)}`);
   parts.push(update.source.url
-    ? `**依据**　${markdownText(update.source.quote)} · [${markdownText(update.source.title)}](<${update.source.url}>)`
-    : `**依据**　${t("freshnessModelBasis")}`);
+    ? `**依据**\u3000${markdownText(update.source.quote)} · [${markdownText(update.source.title)}](<${update.source.url}>)`
+    : `**依据**\u3000${t("freshnessModelBasis")}`);
   return parts.join("\n\n");
 }
 
@@ -142,5 +142,5 @@ function emphasizeProse(value: string): string {
 }
 
 function markdownText(value: string): string {
-  return value.replace(/\s+/g, " ").trim().replace(/[\\`*_{}\[\]()<>#~!|]/g, "\\$&");
+  return value.replace(/\s+/g, " ").trim().replace(/[\\`*_{}[\]()<>#~!|]/g, "\\$&");
 }

@@ -146,7 +146,7 @@ function normalizeSummaryGuide(value: unknown, headings: ReadonlyMap<string, str
 }
 
 function guideText(value: unknown): string {
-  return summaryLine(value).replace(/[\[\]|<>\\]/g, "").trim();
+  return summaryLine(value).replace(/[[\]|<>\\]/g, "").trim();
 }
 
 function readSummaryPayload(raw: string): Record<string, unknown> {

@@ -1,4 +1,4 @@
-import type { App, TFile } from "obsidian";
+import { type App, TFile } from "obsidian";
 import type { DailyReviewSession, KnowFlowSettings } from "../../types";
 import type { KnowledgeStore } from "../core/store";
 import { NoteOperationCoordinator } from "../core/note-operation-coordinator";
@@ -93,7 +93,7 @@ export class DailyReviewService {
       .filter((quiz) => quiz.articlePath.startsWith(`${this.settings.articlesFolder}/`))
       .filter((quiz) => {
         const file = this.app.vault.getAbstractFileByPath(quiz.articlePath);
-        return file ? this.isLearnedBefore(file as TFile, reviewDate) : false;
+        return file instanceof TFile && this.isLearnedBefore(file, reviewDate);
       })
       .flatMap((quiz) => quiz.entries.map((entry) => ({
         articlePath: quiz.articlePath,

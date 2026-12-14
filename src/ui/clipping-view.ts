@@ -105,7 +105,7 @@ function renderSummaryContents(summary: HTMLElement, props: SummaryCardProps): v
           event.preventDefault();
           props.onOpenSummaryHeading(heading);
         });
-        entry.createSpan({ text: `　${detail}` });
+        entry.createSpan({ text: `\u3000${detail}` });
       }
     }
     if (props.summary.reason) props.renderMarkdownSummary(summary, `> ${props.summary.reason}`);

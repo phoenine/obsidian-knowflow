@@ -124,7 +124,7 @@ function emphasizeLeadIns(summary: string): string {
   return lines.map((line, index) => {
     if (protectedLines.has(index) || line.includes("**")) return line;
     const match = LEAD_IN.exec(line);
-    return match && !/[`$\[\]<>_~\\]/.test(match[2]) && isShortLabel(match[2])
+    return match && !/[`$[\]<>_~\\]/.test(match[2]) && isShortLabel(match[2])
       ? `${match[1]}**${match[2]}**${match[3]}${match[4]}`
       : line;
   }).join("\n");

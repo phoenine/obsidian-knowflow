@@ -51,6 +51,7 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
   const broken = "https://mmbiz.qpic.cn/mmbiz_png/abcdef/640?wx_fmt=png";
   const body = `![健康图片](${healthy})\n\n[![失效图片](${broken})](https://mp.weixin.qq.com/s/source)`;
   let written;
+  const trashed = [];
   globalThis.Image = class {
     naturalWidth = 800;
     naturalHeight = 600;
@@ -69,10 +70,10 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
         getAbstractFileByPath: () => null,
         adapter: { exists: async () => false },
         createBinary: async (path) => ({ path }),
-        delete: async () => {},
         process: async (_file, transform) => { written = transform(body); }
       },
       fileManager: {
+        trashFile: async (attachment) => { trashed.push(attachment.path); },
         getAvailablePathForAttachment: async (name) => `Attachments/${name}`,
         generateMarkdownLink: (file) => `[[${file.path}]]`
       }
@@ -85,6 +86,15 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
     assert.deepEqual(downloads, [[broken, "https://mp.weixin.qq.com/"]]);
     assert.ok(written.includes(`![健康图片](${healthy})`));
     assert.ok(written.includes("[![失效图片](Attachments/640.png)](https://mp.weixin.qq.com/s/source)"));
+    assert.deepEqual(trashed, [], "keep attachments after the note is written");
+
+    app.vault.process = async () => { throw new Error("write failed"); };
+    const failingPipeline = new ClippingPipeline(app, { templatePath: "" }, {
+      recordPipelineSuccess: async () => assert.fail("the write failed"),
+      setPipelineStatus: async (status) => assert.equal(status.status, "failed")
+    }, {}, { runExclusive: async (_path, operation) => operation() });
+    await assert.rejects(failingPipeline.process({ path: "Clippings/Images.md", basename: "Images" }), /write failed/);
+    assert.deepEqual(trashed, ["Attachments/640.png"], "use the user's trash preference when rolling back an attachment");
   } finally {
     globalThis.Image = previousImage;
     globalThis.window = previousWindow;
