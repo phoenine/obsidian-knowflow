@@ -202,7 +202,7 @@ function renderGroup(
   let toggle: HTMLButtonElement;
   const setExpanded = (next: boolean): void => {
     expanded = next;
-    rows.style.display = next ? "block" : "none";
+    rows.setCssStyles({ display: next ? "block" : "none" });
     setIcon(toggle, next ? "chevron-down" : "chevron-right");
     toggle.setAttribute("aria-label", `${next ? t("collapse") : t("expand")} ${group.title}`);
   };
