@@ -1,6 +1,6 @@
 import { type HeadingCache, ItemView, MarkdownRenderer, MarkdownView, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import type KnowFlowPlugin from "../main";
-import { ARTICLE_CATEGORIES } from "../services/clipping/clipping-pipeline";
+import { listArticleCategories } from "../services/clipping/clipping-pipeline";
 import { createDailyTaskPlan, type DailyTaskCandidate } from "../services/learning/daily-tasks";
 import { summarizeWeeklyReviewActivity } from "../services/learning/review-activity";
 import { summaryHeadingKey } from "../services/learning/summary-guide";
@@ -303,6 +303,7 @@ export class KnowFlowSidebarView extends ItemView {
       ...this.getSummaryCardProps(file, context.mode),
       pipelineState,
       persistedPipeline,
+      categories: this.articleCategories(),
       currentCategory: this.categoryFolderName(file.path, `${this.plugin.settings.articlesFolder}/`) ?? undefined,
       readingValueLabel: readingValue > 0 ? `${readingValue}/5` : "--",
       suggestedCategoryLabel: suggestedCategory ?? "--",
@@ -547,6 +548,7 @@ export class KnowFlowSidebarView extends ItemView {
       ...this.getSummaryCardProps(file, context.mode, summary),
       pipelineState,
       persistedPipeline,
+      categories: this.articleCategories(),
       currentCategory: this.categoryFolderName(file.path, `${this.plugin.settings.articlesFolder}/`) ?? undefined,
       suggestedCategoryLabel: suggestedCategory ?? "--",
       onRunPipeline: async () => {
@@ -1405,7 +1407,8 @@ export class KnowFlowSidebarView extends ItemView {
       const index = Math.round((localDay.getTime() - weekStart.getTime()) / 86_400_000);
       if (index >= 0 && index < learnedPathsByDay.length) learnedPathsByDay[index].add(path);
     };
-    const categories = new Map(ARTICLE_CATEGORIES.map((name) => [name, { name, total: 0, learned: 0 }]));
+    const categoryNames = this.articleCategories();
+    const categories = new Map(categoryNames.map((name) => [name, { name, total: 0, learned: 0 }]));
     const folder = `${this.plugin.settings.articlesFolder}/`;
     let learned = 0;
 
@@ -1440,7 +1443,7 @@ export class KnowFlowSidebarView extends ItemView {
         learned,
         unread: Math.max(files.length - learned, 0)
       },
-      categoryStats: ARTICLE_CATEGORIES
+      categoryStats: categoryNames
         .map((name) => categories.get(name)!)
         .filter((category) => category.total > 0),
       weekly: {
@@ -1450,6 +1453,14 @@ export class KnowFlowSidebarView extends ItemView {
         reviewAccuracy: reviewActivity.averageAccuracy
       }
     };
+  }
+
+  private articleCategories(): string[] {
+    return listArticleCategories(
+      this.app,
+      this.plugin.settings.articlesFolder,
+      this.plugin.settings.semanticIndexExcludeFolders
+    );
   }
 
   private categoryFolderName(path: string, folderPrefix: string): string | null {

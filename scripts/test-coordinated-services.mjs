@@ -37,7 +37,7 @@ await esbuild.build({
   }]
 });
 
-const { ClippingPipeline } = await import(pathToFileURL(join(tempDir, "clipping", "clipping-pipeline.js")).href);
+const { ClippingPipeline, articleCategoryNames } = await import(pathToFileURL(join(tempDir, "clipping", "clipping-pipeline.js")).href);
 const { inspectClippingOutput } = await import(pathToFileURL(join(tempDir, "clipping", "repair-validator.js")).href);
 const { QuizNoteService } = await import(pathToFileURL(join(tempDir, "learning", "quiz-note-service.js")).href);
 const { ArticleLearningService } = await import(pathToFileURL(join(tempDir, "learning", "article-learning-service.js")).href);
@@ -615,6 +615,37 @@ const { NoteOperationCoordinator } = await import(pathToFileURL(join(tempDir, "c
   );
   await assert.rejects(pipeline.moveToCategory(file, "AI"), /目标文件已存在/);
   assert.equal(modified, false, "destination conflicts must not modify source frontmatter");
+}
+
+assert.deepEqual(
+  articleCategoryNames(["人工智能", "assets", "工具方法"], "Articles", ["assets", "工具方法/drafts"]),
+  ["人工智能", "工具方法"]
+);
+assert.deepEqual(
+  articleCategoryNames(["人工智能", "assets", "工具方法"], "Articles", ["Articles/assets"]),
+  ["人工智能", "工具方法"]
+);
+
+{
+  let created = false;
+  const file = { path: "Clippings/Missing.md", name: "Missing.md" };
+  const app = {
+    vault: {
+      adapter: { exists: async () => false },
+      createFolder: async () => { created = true; },
+      modify: async () => { assert.fail("missing folder must not modify the note"); }
+    },
+    fileManager: { renameFile: async () => { assert.fail("missing folder must not rename"); } }
+  };
+  const pipeline = new ClippingPipeline(
+    app,
+    { articlesFolder: "Articles" },
+    {},
+    {},
+    { runExclusive: async (_path, operation) => operation() }
+  );
+  await assert.rejects(pipeline.moveToCategory(file, "常用工具"), /目标分类目录不存在：Articles\/常用工具/);
+  assert.equal(created, false, "a renamed category must not be recreated from the old name");
 }
 
 // Quiz source callouts must be based on content read inside the shared note

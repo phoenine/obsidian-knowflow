@@ -1,5 +1,4 @@
 import { setIcon } from "obsidian";
-import { ARTICLE_CATEGORIES } from "../services/clipping/clipping-pipeline";
 import type { NoteSummary, PipelineStatus, PipelineUiState } from "../types";
 import { t } from "../i18n";
 import { applyActionLayout, applyMetricsLayout, button, cardHeader, iconSpan, metric, row, section, setStyles, text } from "./dom";
@@ -22,6 +21,7 @@ export interface SummaryCardProps {
 export interface ArticleMaintenanceProps {
   pipelineState: PipelineUiState | undefined;
   persistedPipeline: PipelineStatus;
+  categories: readonly string[];
   currentCategory: string | undefined;
   suggestedCategoryLabel: string;
   onRunPipeline: () => Promise<void>;
@@ -315,8 +315,8 @@ function renderMoveButton(parent: HTMLElement, props: ArticleMaintenanceProps): 
       width: "168px",
       zIndex: "20"
     });
-    const suggested = ARTICLE_CATEGORIES.find((category) => category === props.suggestedCategoryLabel);
-    const ordered = suggested ? [suggested, ...ARTICLE_CATEGORIES.filter((category) => category !== suggested)] : [...ARTICLE_CATEGORIES];
+    const suggested = props.categories.find((category) => category === props.suggestedCategoryLabel);
+    const ordered = suggested ? [suggested, ...props.categories.filter((category) => category !== suggested)] : [...props.categories];
     for (const category of ordered) {
       const current = category === props.currentCategory;
       const item = menu.createEl("button", { cls: "kf-move-option" });

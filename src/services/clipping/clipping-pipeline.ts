@@ -1,4 +1,4 @@
-import { Notice, TFile, normalizePath, parseYaml } from "obsidian";
+import { Notice, TFile, TFolder, normalizePath, parseYaml } from "obsidian";
 import type { App } from "obsidian";
 import { t } from "../../i18n";
 import type { KnowFlowSettings } from "../../types";
@@ -41,20 +41,39 @@ export const CLIPPING_PIPELINE_STEPS = ["文章样式梳理", "整理标题结�
 const [formatStep, headingStep, codeStep, imageStep, translationStep, propertyStep] = CLIPPING_PIPELINE_STEPS;
 const FORMAT_CONFIRM_CONCURRENCY = 3;
 
-export const ARTICLE_CATEGORIES = [
-  "人工智能",
-  "知识积累",
-  "操作系统",
-  "常用工具",
-  "算法分析",
-  "系统架构",
-  "编程语法",
-  "项目管理",
-  "工作相关",
-  "奇思妙想",
-  "论文相关",
-  "休闲时光"
-];
+/** Direct child folders of the articles root, in the given order. A plain excluded name drops that child; a nested path does not. */
+export function articleCategoryNames(
+  childNames: readonly string[],
+  articlesFolder: string,
+  excludedFolders: readonly string[] = []
+): string[] {
+  const root = articlesFolder.trim().replace(/^\/+|\/+$/g, "");
+  const prefix = root ? `${root}/` : "";
+  const excluded = new Set<string>();
+  for (const value of excludedFolders) {
+    const normalized = value.trim().replace(/^\/+|\/+$/g, "");
+    if (!normalized) continue;
+    const relative = prefix && normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized;
+    if (relative && !relative.includes("/")) excluded.add(relative);
+  }
+  return childNames.filter((name) => !excluded.has(name));
+}
+
+/** Categories shown in stats, the move menu, and property suggestions. Callers pass the result onward; moving a note does not list folders again. */
+export function listArticleCategories(
+  app: App,
+  articlesFolder: string,
+  excludedFolders: readonly string[] = []
+): string[] {
+  if (!articlesFolder?.trim()) return [];
+  const folder = app.vault.getAbstractFileByPath(normalizePath(articlesFolder));
+  if (!(folder instanceof TFolder)) return [];
+  const names: string[] = [];
+  for (const child of folder.children) {
+    if (child instanceof TFolder) names.push(child.name);
+  }
+  return articleCategoryNames(names, articlesFolder, excludedFolders);
+}
 
 export class ClippingPipeline {
   constructor(
@@ -252,7 +271,7 @@ export class ClippingPipeline {
 
   private async moveToCategoryExclusive(file: TFile, category: string): Promise<TFile> {
     const targetFolder = normalizePath(`${this.settings.articlesFolder}/${category}`);
-    await this.ensureCategoryFolder(targetFolder, category);
+    await this.ensureCategoryFolder(targetFolder);
 
     const oldPath = file.path;
     const targetPath = normalizePath(`${targetFolder}/${file.name}`);
@@ -274,18 +293,20 @@ export class ClippingPipeline {
     return movedFile;
   }
 
-  private async ensureCategoryFolder(targetFolder: string, category: string): Promise<void> {
+  private async ensureCategoryFolder(targetFolder: string): Promise<void> {
     if (await this.app.vault.adapter.exists(targetFolder)) return;
-    if (!ARTICLE_CATEGORIES.includes(category)) {
-      throw new Error(`目标分类目录不存在：${targetFolder}`);
-    }
-    await this.app.vault.createFolder(targetFolder);
+    throw new Error(`目标分类目录不存在：${targetFolder}`);
   }
 
   private async proposeNoteProperties(title: string, content: string) {
     if (typeof this.ai.proposeNoteProperties !== "function") return undefined;
+    const categories = listArticleCategories(
+      this.app,
+      this.settings.articlesFolder,
+      this.settings.semanticIndexExcludeFolders ?? []
+    );
     try {
-      return await this.ai.proposeNoteProperties(title, content, ARTICLE_CATEGORIES);
+      return await this.ai.proposeNoteProperties(title, content, categories);
     } catch {
       return undefined;
     }

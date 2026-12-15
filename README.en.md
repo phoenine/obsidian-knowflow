@@ -60,7 +60,7 @@ KnowFlow can process the open Markdown clipping and keep the original structure 
 - Protect existing wikilinks, embeds, callouts, and code, math, and comment fences.
 - Fill in frontmatter from the article template.
 - Keep AI-generated content out of later AI input, so old results are not repeated or anchored.
-- Organize writes back immediately. Moving into a built-in category creates that folder when it is missing.
+- Organize writes back immediately. Categories are the existing subfolders of the articles folder. A move is skipped when the destination folder is missing.
 
 ### Learning materials
 
