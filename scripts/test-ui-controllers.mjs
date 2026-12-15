@@ -26,6 +26,7 @@ await esbuild.build({
         contents: [
           "export class Notice { constructor(message) { globalThis.knowflowNotices?.push(message); } }",
           "export class TFile {}",
+          "export class TFolder {}",
           "export class ItemView { constructor(leaf) { this.app = leaf.app; } }",
           "export class MarkdownView { static [Symbol.hasInstance](view) { return view?.mockMarkdownView === true; } }",
           "export const MarkdownRenderer = {};",
