@@ -14,7 +14,7 @@ import { renderTaskOverviewView } from "./task-overview-view";
 import { renderChatComposer, renderCollapsedChatComposer } from "./chat-composer";
 import { renderChatHistoryPopover } from "./chat-history-view";
 import { renderClippingView, renderSummaryCard, updateSummaryPreview, type SummaryCardProps } from "./clipping-view";
-import { applyActionLayout, button, disableButtonFeedback, enableButtonFeedback, formatDate, iconButton, row, section, setStyles, text } from "./dom";
+import { applyActionLayout, button, disableButtonFeedback, enableButtonFeedback, formatCompactTime, formatDate, iconButton, renderAnimatedStatus, row, section, setStyles, text } from "./dom";
 import { renderQuizResultsView } from "./quiz-results-view";
 import { renderQuizTestView } from "./quiz-test-view";
 import { renderKnowledgePointsOverview } from "./knowledge-points-view";
@@ -27,6 +27,7 @@ import { ChatController } from "./controllers/chat-controller";
 interface KnowledgePointViewState {
   filePath: string;
   selectedPointId: string | null;
+  expandedGroup: string | null;
 }
 
 interface QuizResultsState {
@@ -77,6 +78,7 @@ export class KnowFlowSidebarView extends ItemView {
   private composerResizeObserver: ResizeObserver | null = null;
   private composerDraft = "";
   private pendingComposerFocus: ComposerFocus | null = null;
+  private pendingComposerSelection: [number, number] | null = null;
   private collapsedChats = new Map<string, CollapsedChat>();
   private dailyTaskPlanLoads = new Set<string>();
   private dailyReviewLoads = new Set<string>();
@@ -204,9 +206,16 @@ export class KnowFlowSidebarView extends ItemView {
     const contextChanged = this.renderedContextKey !== nextContextKey;
     const shouldRestoreScroll = !contextChanged;
     const activeElement = root.ownerDocument.activeElement;
+    const activeInput = root.querySelector<HTMLTextAreaElement>(".kf-input");
     this.pendingComposerFocus = composerFocus ?? null;
+    this.pendingComposerSelection = null;
     if (!composerFocus && shouldRestoreScroll) {
-      if (root.querySelector(".kf-input") === activeElement) this.pendingComposerFocus = "input";
+      if (activeInput && activeInput === activeElement) {
+        this.pendingComposerFocus = "input";
+        this.pendingComposerSelection = typeof activeInput.selectionStart === "number" && typeof activeInput.selectionEnd === "number"
+          ? [activeInput.selectionStart, activeInput.selectionEnd]
+          : null;
+      }
       if (root.querySelector(".kf-composer-expand") === activeElement) this.pendingComposerFocus = "toggle";
     }
     if (contextChanged) {
@@ -583,10 +592,18 @@ export class KnowFlowSidebarView extends ItemView {
       groups,
       statuses,
       selectedPointId: state.selectedPointId,
+      expandedGroup: state.expandedGroup,
       loading,
       onRefresh: () => void this.quizController.generateKnowledgePoints(sourceFile),
       onSelectPoint: (pointId: string) => {
-        this.knowledgePointView = { filePath: sourceFile.path, selectedPointId: pointId };
+        if (this.knowledgePointView?.filePath === sourceFile.path) {
+          this.knowledgePointView.selectedPointId = pointId;
+        }
+      },
+      onToggleGroup: (groupTitle: string | null) => {
+        if (this.knowledgePointView?.filePath === sourceFile.path) {
+          this.knowledgePointView.expandedGroup = groupTitle;
+        }
       },
       onOpenEvidence: (point: KnowledgePoint) => {
         void this.openKnowledgePointEvidence(sourceFile, point);
@@ -594,7 +611,7 @@ export class KnowFlowSidebarView extends ItemView {
       onGenerateQuiz: (point: KnowledgePoint) => void this.quizController.generateKnowledgePointQuiz(sourceFile, point),
       renderMarkdown: (parent: HTMLElement, markdown: string) => void this.renderMarkdownSummary(parent, markdown, sourceFile.path, {
         compact: true,
-        style: { color: "#526056", fontSize: "12px", lineHeight: "20px" }
+        style: { color: "var(--text-muted)", fontSize: "12px", lineHeight: "20px" }
       })
     };
 
@@ -608,7 +625,7 @@ export class KnowFlowSidebarView extends ItemView {
   }
 
   private openKnowledgePoints(file: TFile): void {
-    this.knowledgePointView = { filePath: file.path, selectedPointId: null };
+    this.knowledgePointView = { filePath: file.path, selectedPointId: null, expandedGroup: null };
     void this.quizController.refreshKnowledgePointData(file.path);
     this.render();
   }
@@ -636,7 +653,8 @@ export class KnowFlowSidebarView extends ItemView {
   }
 
   private async openKnowledgePointEvidence(file: TFile, point: KnowledgePoint): Promise<void> {
-    this.knowledgePointView = { filePath: file.path, selectedPointId: point.id };
+    const expandedGroup = this.knowledgePointView?.filePath === file.path ? this.knowledgePointView.expandedGroup : null;
+    this.knowledgePointView = { filePath: file.path, selectedPointId: point.id, expandedGroup };
     const leaf = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit)
       ?? this.app.workspace.getLeaf(false);
     await leaf.openFile(file, { active: true });
@@ -795,13 +813,14 @@ export class KnowFlowSidebarView extends ItemView {
         setStyles(questionText, { textAlign: "left", width: "100%" });
         const footer = row(question);
         setStyles(footer, { justifyContent: "space-between", width: "100%" });
-        text(footer, formatDate(message.createdAt), "kf-token-estimate");
-        const actions = row(footer);
+        const timestamp = text(footer, formatCompactTime(message.createdAt), "kf-token-estimate");
+        timestamp.title = formatDate(message.createdAt);
+        const actions = row(footer, "kf-message-actions");
         setStyles(actions, { gap: "2px", marginLeft: "auto" });
         const userAction = (label: string, icon: string, onClick: () => void): void => {
-          const action = setStyles(iconButton(actions, label, icon, onClick), {
-            backgroundColor: "transparent",
-            border: "0",
+          const action = iconButton(actions, label, icon, onClick);
+          action.addClass("kf-icon-button-ghost");
+          setStyles(action, {
             color: "var(--interactive-accent)",
             height: "22px",
             width: "22px"
@@ -846,7 +865,7 @@ export class KnowFlowSidebarView extends ItemView {
       } else if (message.status === "error") {
         text(answer, t("generateFailed", { message: message.error ?? t("unknownError") }), "kf-muted");
       } else if (message.kind === "article-freshness") {
-        renderFreshnessStatus(answer, message.content || t("checking"));
+        renderAnimatedStatus(answer, message.content || t("checking"), { clearParent: true });
       } else {
         answer.textContent = message.content || t("waitingModel");
       }
@@ -861,13 +880,14 @@ export class KnowFlowSidebarView extends ItemView {
       if (message.completedAt) {
         const footer = row(assistant);
         setStyles(footer, { justifyContent: "space-between", width: "100%" });
-        text(footer, formatDate(message.completedAt), "kf-token-estimate");
-        const actions = row(footer);
+        const timestamp = text(footer, formatCompactTime(message.completedAt), "kf-token-estimate");
+        timestamp.title = formatDate(message.completedAt);
+        const actions = row(footer, "kf-message-actions");
         setStyles(actions, { gap: "2px", marginLeft: "auto" });
         const chatAction = (label: string, icon: string, onClick: () => void): void => {
-          const action = setStyles(iconButton(actions, label, icon, onClick), {
-            backgroundColor: "transparent",
-            border: "0",
+          const action = iconButton(actions, label, icon, onClick);
+          action.addClass("kf-icon-button-ghost");
+          setStyles(action, {
             height: "22px",
             width: "22px"
           });
@@ -1007,6 +1027,7 @@ export class KnowFlowSidebarView extends ItemView {
       modelName: this.plugin.settings.chatModel.model,
       draft: this.composerDraft,
       focusDraft,
+      focusSelection: focusDraft ? this.pendingComposerSelection : null,
       tokenCount: usage.totalTokens,
       tokenEstimated: usage.estimated,
       sending: this.chatController.isSending(),
@@ -1086,7 +1107,7 @@ export class KnowFlowSidebarView extends ItemView {
       onContent: (message) => {
         if (!this.streamingAnswerEl) return;
         if (message.kind === "article-freshness" && message.status !== "done" && message.status !== "error") {
-          renderFreshnessStatus(this.streamingAnswerEl, message.content || t("checking"));
+          renderAnimatedStatus(this.streamingAnswerEl, message.content || t("checking"), { clearParent: true });
           return;
         }
         this.streamingAnswerEl.textContent = message.content;
@@ -1714,58 +1735,6 @@ function thinkingPreview(reasoning: string): string {
   return slice.replace(/\s+/g, " ").trim();
 }
 
-function renderFreshnessStatus(parent: HTMLElement, label: string): void {
-  let line = parent.querySelector<HTMLElement>(":scope > .kf-status-line");
-  if (!line) {
-    parent.replaceChildren();
-    line = parent.createDiv({ cls: "kf-status-line" });
-    setStyles(line, {
-      color: "var(--text-muted)",
-      display: "flex",
-      flexDirection: "column",
-      gap: "8px"
-    });
-    const words = line.createDiv();
-    setStyles(words, { alignItems: "center", display: "flex" });
-    words.createSpan({ cls: "kf-status-label" });
-    const dots = words.createSpan();
-    setStyles(dots, { display: "inline-flex", marginLeft: "1px" });
-    for (let index = 0; index < 3; index += 1) {
-      const dot = dots.createSpan({ text: "." });
-      setStyles(dot, { display: "inline-block", fontWeight: "600" });
-      dot.animate(
-        [
-          { opacity: 0.15, transform: "translateY(0px)" },
-          { opacity: 1, transform: "translateY(-2px)" },
-          { opacity: 0.15, transform: "translateY(0px)" }
-        ],
-        { duration: 1000, delay: index * 160, iterations: Infinity, easing: "ease-in-out" }
-      );
-    }
-    const track = line.createDiv();
-    setStyles(track, {
-      background: "var(--background-modifier-border)",
-      borderRadius: "999px",
-      height: "2px",
-      overflow: "hidden",
-      width: "88px"
-    });
-    const glow = track.createDiv();
-    setStyles(glow, {
-      background: "var(--interactive-accent)",
-      borderRadius: "999px",
-      height: "100%",
-      width: "42%"
-    });
-    glow.animate(
-      [{ transform: "translateX(-130%)" }, { transform: "translateX(280%)" }],
-      { duration: 1400, iterations: Infinity, easing: "ease-in-out" }
-    );
-  }
-  const labelEl = line.querySelector(".kf-status-label");
-  if (labelEl) labelEl.textContent = label;
-}
-
 function startOfLocalWeek(date: Date): Date {
   const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const day = start.getDay();
@@ -1786,7 +1755,13 @@ function resolveEvidenceLine(
   evidence: KnowledgePoint["evidence"]
 ): number | undefined {
   const sectionKey = normalizeHeading(evidence.section);
-  const candidates = headings.filter((heading) => normalizeHeading(heading.heading) === sectionKey);
+  const exact = headings.filter((heading) => normalizeHeading(heading.heading) === sectionKey);
+  const candidates = exact.length > 0
+    ? exact
+    : headings.filter((heading) => {
+        const candidate = normalizeHeading(heading.heading);
+        return Boolean(sectionKey && candidate) && (candidate.includes(sectionKey) || sectionKey.includes(candidate));
+      });
   if (candidates.length === 1) {
     const heading = candidates[0];
     const start = heading.position.start.line;

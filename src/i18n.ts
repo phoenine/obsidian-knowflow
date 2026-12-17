@@ -382,7 +382,11 @@ const zh = {
   headingEditsSkipped: "{count} 处标题修改未能确认，已跳过",
   imagesRestored: "已恢复 {count} 张图片。",
   checkWarnings: "待检查：{warnings}",
-  movedTo: "KnowFlow：已移动到 {category}"
+  movedTo: "KnowFlow：已移动到 {category}",
+  close: "关闭",
+  imageNotSupported: "暂不支持图片",
+  jumpToSource: "定位原文",
+  legendRead: "阅读"
 } as const;
 
 type MessageKey = keyof typeof zh;
@@ -770,7 +774,11 @@ const en: Record<MessageKey, string> = {
   headingEditsSkipped: "Skipped {count} unverified heading changes",
   imagesRestored: "Restored {count} images. ",
   checkWarnings: "Check: {warnings}",
-  movedTo: "KnowFlow: moved to {category}"
+  movedTo: "KnowFlow: moved to {category}",
+  close: "Close",
+  imageNotSupported: "Images are not supported yet",
+  jumpToSource: "Jump to source",
+  legendRead: "Read"
 };
 
 let current: AppLanguage = "zh";

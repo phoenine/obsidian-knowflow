@@ -1,6 +1,6 @@
 import type { QuizStats } from "../types";
 import { t } from "../i18n";
-import { applyActionLayout, applyMetricsLayout, button, metric, row, section, text } from "./dom";
+import { applyActionLayout, applyMetricsLayout, button, metric, renderAnimatedStatus, row, section, text } from "./dom";
 import { renderShell } from "./shell";
 
 interface QuizResultsViewProps {
@@ -25,7 +25,7 @@ export function renderQuizResultsView(root: HTMLElement, props: QuizResultsViewP
   metric(metrics, t("accuracy"), finished && props.quiz?.accuracy != null ? `${props.quiz.accuracy}%` : "--");
   metric(metrics, t("wrongAnswers"), props.quiz ? String(props.quiz.wrong) : "--");
   if (props.pending) {
-    text(card, t("generatingQuiz"), "kf-muted");
+    renderAnimatedStatus(card, t("generatingQuiz"));
   } else if (props.quiz && props.quiz.answered === 0) {
     text(card, t("noQuizRecord"), "kf-muted");
   } else if (props.quiz && !finished) {

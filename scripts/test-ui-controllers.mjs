@@ -100,6 +100,8 @@ const { ChatNoteService } = await import(pathToFileURL(join(tempDir, "chat-note-
   const boldQuotePosition = { line: 8, ch: 0 };
   await open("发布前必须完成审核。");
   assert.deepEqual(actions.splice(0), [boldQuotePosition, { from: boldQuotePosition, to: boldQuotePosition, center: true }]);
+  await open("发布前必须完成**审核**。", "第二章 > 目标小节");
+  assert.deepEqual(actions.splice(0), [boldQuotePosition, { from: boldQuotePosition, to: boldQuotePosition, center: true }]);
   const relocatedQuotePosition = { line: 7, ch: 0 };
   await open("引用的第二段。", "第一章");
   assert.deepEqual(actions.splice(0), [relocatedQuotePosition, { from: relocatedQuotePosition, to: relocatedQuotePosition, center: true }]);

@@ -311,14 +311,7 @@ export class KnowFlowSettingTab extends PluginSettingTab {
   }
 
   private renderTabs(containerEl: HTMLElement): void {
-    const tabs = containerEl.createDiv();
-    Object.assign(tabs.style, {
-      borderBottom: "1px solid var(--background-modifier-border)",
-      display: "flex",
-      flexWrap: "wrap",
-      gap: "4px",
-      marginBottom: "12px"
-    });
+    const tabs = containerEl.createDiv({ cls: "kf-settings-tabs" });
 
     const items: Array<[SettingsTabKey, string]> = [
       ["basic", t("tabBasic")],
@@ -327,17 +320,10 @@ export class KnowFlowSettingTab extends PluginSettingTab {
     ];
 
     for (const [key, label] of items) {
-      const button = tabs.createEl("button", { text: label });
       const active = this.activeTab === key;
-      Object.assign(button.style, {
-        background: active ? "var(--interactive-accent)" : "var(--background-primary)",
-        border: "1px solid var(--background-modifier-border)",
-        borderBottom: active ? "1px solid var(--interactive-accent)" : "1px solid var(--background-modifier-border)",
-        borderRadius: "6px 6px 0 0",
-        color: active ? "var(--text-on-accent)" : "var(--text-normal)",
-        cursor: "pointer",
-        fontWeight: active ? "700" : "500",
-        padding: "6px 12px"
+      const button = tabs.createEl("button", {
+        text: label,
+        cls: active ? "kf-settings-tab is-active" : "kf-settings-tab"
       });
       button.addEventListener("click", () => {
         this.activeTab = key;
@@ -347,7 +333,7 @@ export class KnowFlowSettingTab extends PluginSettingTab {
   }
 
   private createGroup(containerEl: HTMLElement, title: string, subtitle: string, open = false): HTMLElement {
-    const details = containerEl.createEl("details");
+    const details = containerEl.createEl("details", { cls: "kf-settings-group" });
     details.open = open;
     details.addEventListener("toggle", () => {
       if (!details.open) return;
@@ -355,22 +341,8 @@ export class KnowFlowSettingTab extends PluginSettingTab {
         if (sibling.instanceOf(HTMLDetailsElement) && sibling !== details) sibling.open = false;
       }
     });
-    Object.assign(details.style, {
-      border: "1px solid var(--background-modifier-border)",
-      borderRadius: "8px",
-      margin: "12px 0",
-      padding: "0"
-    });
 
-    const summary = details.createEl("summary");
-    Object.assign(summary.style, {
-      alignItems: "center",
-      cursor: "pointer",
-      display: "flex",
-      gap: "8px",
-      justifyContent: "space-between",
-      padding: "12px 14px"
-    });
+    const summary = details.createEl("summary", { cls: "kf-settings-group-summary" });
     summary.createEl("strong", { text: title });
     if (subtitle) {
       const desc = summary.createSpan({ text: subtitle });
@@ -380,12 +352,7 @@ export class KnowFlowSettingTab extends PluginSettingTab {
       });
     }
 
-    const body = details.createDiv();
-    Object.assign(body.style, {
-      borderTop: "1px solid var(--background-modifier-border)",
-      padding: "0 14px 8px"
-    });
-    return body;
+    return details.createDiv({ cls: "kf-settings-group-body" });
   }
 
   private renderSupportFooter(containerEl: HTMLElement): void {

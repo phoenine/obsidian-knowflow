@@ -32,6 +32,7 @@ assert.equal(normalizeQuote("\\`保留转义`"), "\\`保留转义`");
   const reformatted = "## 基准结果\n\n研究背景。**研究团队设计了一个 230 项任务的基准测试。**\n\n\n两个 Harness 的 Token 消耗相差近三倍。";
   assert.deepEqual(findSourceQuoteLines(exact, excerpt), [2]);
   assert.deepEqual(findSourceQuoteLines(reformatted, excerpt), [2]);
+  assert.deepEqual(findSourceQuoteLines("## 中文紧邻样式\n上线前必须==完成**审核**==并*确认*。", "上线前必须**完成审核**并确认。"), [1]);
   assert.deepEqual(findSourceQuoteLines(`同一段摘录。\n\n同一段摘录。`, "同一段摘录。"), [0, 2]);
   assert.deepEqual(findSourceQuoteLines("---\nvalue: 同一段摘录。\n---\n同一段摘录。", "同一段摘录。", 3), [3]);
   assert.deepEqual(findSourceQuoteLines(reformatted, "两个 Harness 的 Token 消耗完全相同。"), []);

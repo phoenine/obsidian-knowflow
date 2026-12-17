@@ -1,7 +1,7 @@
 import { setIcon } from "obsidian";
 import type { NoteSummary, PipelineStatus, PipelineUiState } from "../types";
 import { t } from "../i18n";
-import { applyActionLayout, applyMetricsLayout, button, cardHeader, iconSpan, metric, row, section, setStyles, text } from "./dom";
+import { applyActionLayout, applyMetricsLayout, button, cardHeader, iconSpan, metric, renderAnimatedStatus, row, section, setStyles, text } from "./dom";
 import { renderBrandShell } from "./shell";
 import { renderRelevantNotesCard, type RelevantNotesCardProps } from "./relevant-notes-view";
 
@@ -48,6 +48,7 @@ export function renderClippingView(root: HTMLElement, props: ClippingViewProps):
   metric(metrics, t("readingValue"), props.readingValueLabel);
   metric(metrics, t("recommendedAction"), props.recommendedActionLabel);
   metric(metrics, t("suggestedFolder"), props.suggestedCategoryLabel);
+  renderPipelineError(current, props);
 
   renderSummaryCard(content, props);
   renderRelevantNotesCard(content, props);
@@ -65,7 +66,7 @@ function renderSummaryContents(summary: HTMLElement, props: SummaryCardProps): v
   setStyles(summary, {
     flexShrink: "0",
     minWidth: "0",
-    minHeight: props.summaryPending ? "400px" : ""
+    minHeight: props.summaryPending ? "180px" : ""
   });
   let refreshButton!: HTMLButtonElement;
   cardHeader(summary, "sparkles", t("aiSummary"), (header) => {
@@ -125,7 +126,7 @@ function renderSummaryContents(summary: HTMLElement, props: SummaryCardProps): v
   } else if (props.summaryPending && props.streamingReasoning) {
     const viewport = summary.createDiv({ cls: "kf-streaming-reasoning-viewport" });
     setStyles(viewport, {
-      height: "280px",
+      height: "180px",
       maskImage: "linear-gradient(to bottom, transparent 0%, black 30%, black 100%)",
       overflow: "hidden",
       position: "relative"
@@ -226,13 +227,7 @@ export function renderArticleMaintenanceActions(parent: HTMLElement, props: Arti
 
 export function renderKnowledgePointsButton(parent: HTMLElement, count: number | null, onOpen: () => void): void {
   const button = headerIconButton(parent, t("knowledgePoints"), "network", onOpen);
-  if ((count ?? 0) > 0) {
-    setStyles(button, {
-      backgroundColor: "var(--interactive-accent)",
-      borderColor: "var(--interactive-accent)",
-      color: "var(--text-on-accent)"
-    });
-  }
+  if ((count ?? 0) > 0) button.addClass("is-populated");
 }
 
 export function renderQuizButton(parent: HTMLElement, pending: boolean, hasQuiz: boolean, onOpen: () => void): void {
@@ -241,53 +236,67 @@ export function renderQuizButton(parent: HTMLElement, pending: boolean, hasQuiz:
     if (!pending) onOpen();
   });
   if (pending) {
-    quiz.disabled = true;
-    setStyles(quiz, { color: "var(--interactive-accent)", cursor: "default", opacity: "1" });
-    const icon = quiz.querySelector("svg");
-    if (icon) {
-      icon.setCssStyles({ transformBox: "fill-box", transformOrigin: "center" });
-      icon.animate(
-        [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
-        { duration: 900, iterations: Infinity }
-      );
-    }
+    spinButtonIcon(quiz);
     return;
   }
-  if (!hasQuiz) return;
-  setStyles(quiz, {
-    backgroundColor: "var(--interactive-accent)",
-    borderColor: "var(--interactive-accent)",
-    color: "var(--text-on-accent)"
+  if (hasQuiz) quiz.addClass("is-populated");
+}
+
+export function renderPipelineError(parent: HTMLElement, props: ArticleMaintenanceProps): void {
+  const error = pipelineErrorMessage(props);
+  if (!error) return;
+  const banner = parent.createDiv({ cls: "kf-pipeline-error", attr: { role: "status" } });
+  setStyles(banner.createSpan({ text: compactErrorMessage(error) }), {
+    minWidth: "0",
+    overflowWrap: "anywhere"
   });
+  const retry = banner.createEl("button", { text: t("retry") });
+  setStyles(retry, {
+    background: "transparent",
+    border: "0",
+    color: "inherit",
+    cursor: "pointer",
+    flex: "0 0 auto",
+    fontSize: "12px",
+    fontWeight: "600",
+    padding: "2px 4px",
+    textDecoration: "underline"
+  });
+  retry.addEventListener("click", () => void props.onRunPipeline());
+}
+
+function pipelineErrorMessage(props: ArticleMaintenanceProps): string | undefined {
+  if (props.pipelineState?.running) return undefined;
+  return props.pipelineState?.error ?? (props.persistedPipeline.status === "failed" ? props.persistedPipeline.error : undefined);
 }
 
 function renderOrganizeButton(parent: HTMLElement, props: ArticleMaintenanceProps): void {
   const running = props.pipelineState?.running === true;
-  const error = running ? undefined : props.pipelineState?.error ?? (props.persistedPipeline.status === "failed" ? props.persistedPipeline.error : undefined);
+  const error = pipelineErrorMessage(props);
   const processed = !running && !error && props.persistedPipeline.status === "processed";
   const label = running ? t("organizing") : error ? compactErrorMessage(error) : processed ? t("organized") : t("organizeArticle");
   const organize = headerIconButton(parent, label, running ? "loader-2" : "list-checks", () => {
     if (!running) void props.onRunPipeline();
   });
   if (running) {
-    organize.disabled = true;
-    setStyles(organize, { color: "var(--interactive-accent)", cursor: "default", opacity: "1" });
-    const icon = organize.querySelector("svg");
-    if (icon) {
-      icon.setCssStyles({ transformBox: "fill-box", transformOrigin: "center" });
-      icon.animate(
-        [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
-        { duration: 900, iterations: Infinity }
-      );
-    }
+    spinButtonIcon(organize);
   } else if (error) {
-    setStyles(organize, { color: "var(--text-error)" });
+    organize.addClass("is-error");
   } else if (processed) {
-    setStyles(organize, {
-      backgroundColor: "var(--interactive-accent)",
-      borderColor: "var(--interactive-accent)",
-      color: "var(--text-on-accent)"
-    });
+    organize.addClass("is-populated");
+  }
+}
+
+function spinButtonIcon(button: HTMLButtonElement): void {
+  button.disabled = true;
+  setStyles(button, { color: "var(--interactive-accent)", cursor: "default", opacity: "1" });
+  const icon = button.querySelector("svg");
+  if (icon) {
+    icon.setCssStyles({ transformBox: "fill-box", transformOrigin: "center" });
+    icon.animate?.(
+      [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
+      { duration: 900, iterations: Infinity }
+    );
   }
 }
 
@@ -319,22 +328,7 @@ function renderMoveButton(parent: HTMLElement, props: ArticleMaintenanceProps): 
     const ordered = suggested ? [suggested, ...props.categories.filter((category) => category !== suggested)] : [...props.categories];
     for (const category of ordered) {
       const current = category === props.currentCategory;
-      const item = menu.createEl("button", { cls: "kf-move-option" });
-      setStyles(item, {
-        alignItems: "center",
-        backgroundColor: "transparent",
-        border: "0",
-        borderRadius: "7px",
-        color: "var(--text-normal)",
-        cursor: current ? "default" : "pointer",
-        display: "flex",
-        fontSize: "13px",
-        gap: "8px",
-        justifyContent: "space-between",
-        minHeight: "30px",
-        padding: "4px 8px",
-        textAlign: "left"
-      });
+      const item = menu.createEl("button", { cls: current ? "kf-move-option is-current" : "kf-move-option" });
       item.createSpan({ text: category });
       const hint = current ? t("currentCategory") : category === suggested ? t("suggestedCategory") : "";
       if (hint) {
@@ -363,38 +357,16 @@ function renderMoveButton(parent: HTMLElement, props: ArticleMaintenanceProps): 
 }
 
 function headerIconButton(parent: HTMLElement, label: string, icon: string, onClick: () => void): HTMLButtonElement {
-  const button = parent.createEl("button", { cls: "kf-icon-button", attr: { "aria-label": label } });
-  setStyles(button, {
-    alignItems: "center",
-    backgroundColor: "var(--background-primary)",
-    border: "1px solid color-mix(in srgb, var(--interactive-accent) 28%, var(--background-modifier-border))",
-    borderRadius: "8px",
-    color: "var(--interactive-accent)",
-    cursor: "pointer",
-    display: "inline-flex",
-    height: "28px",
-    justifyContent: "center",
-    padding: "0",
-    width: "28px"
-  });
+  const button = parent.createEl("button", { cls: "kf-icon-button kf-header-icon-button", attr: { "aria-label": label } });
   setIcon(button, icon);
   button.addEventListener("click", onClick);
   return button;
 }
 
 function unborderedIconButton(parent: HTMLElement, label: string, icon: string, onClick: () => void): HTMLButtonElement {
-  const button = parent.createEl("button", { cls: "kf-icon-button", attr: { "aria-label": label } });
+  const button = parent.createEl("button", { cls: "kf-icon-button kf-icon-button-ghost", attr: { "aria-label": label } });
   setStyles(button, {
-    alignItems: "center",
-    backgroundColor: "transparent",
-    border: "0",
-    borderRadius: "7px",
-    color: "var(--text-muted)",
-    cursor: "pointer",
-    display: "inline-flex",
     height: "26px",
-    justifyContent: "center",
-    padding: "0",
     width: "26px"
   });
   setIcon(button, icon);
@@ -425,19 +397,7 @@ async function lockButton(button: HTMLButtonElement, action: () => Promise<void>
 }
 
 function renderPendingSummary(parent: HTMLElement, sourceLabel: string): void {
-  const line = text(parent, t("summarizingFrom", { source: sourceLabel }), "kf-muted");
-  const dots = line.createSpan();
-  setStyles(dots, { display: "inline-block", textAlign: "left", width: "1.4em" });
-  let count = 0;
-  const timer = window.setInterval(() => {
-    if (!line.isConnected) {
-      window.clearInterval(timer);
-      return;
-    }
-    count = count % 3 + 1;
-    dots.setText(".".repeat(count));
-  }, 420);
-  dots.setText(".");
+  renderAnimatedStatus(parent, t("summarizingFrom", { source: sourceLabel }));
 }
 
 function compactErrorMessage(error: string): string {

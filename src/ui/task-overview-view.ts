@@ -1,7 +1,7 @@
 import { setIcon } from "obsidian";
 import type { ArticleStats, DailyReviewSession, DailyTask } from "../types";
 import { t } from "../i18n";
-import { iconButton, setStyles } from "./dom";
+import { applyActionLayout, button, iconButton, renderAnimatedStatus, setStyles } from "./dom";
 import { renderBrandShell } from "./shell";
 
 interface TaskOverviewViewProps {
@@ -27,15 +27,17 @@ interface TaskOverviewViewProps {
 }
 
 const PALETTE = {
-  background: "#FBFCF8",
-  surface: "#FAFCF8",
-  text: "#18361D",
-  muted: "#6F7D70",
-  accent: "#3E7F34",
-  review: "#A56F1B",
-  border: "#D9E8D5",
-  divider: "#D9E3D6",
-  track: "#DCE7D8"
+  background: "var(--kf-brand-surface)",
+  surface: "var(--background-primary)",
+  text: "var(--text-normal)",
+  muted: "var(--text-muted)",
+  accent: "var(--kf-brand-accent)",
+  onAccent: "var(--kf-brand-on-accent)",
+  review: "var(--kf-brand-review)",
+  reviewBar: "var(--kf-brand-review-bar)",
+  border: "var(--kf-brand-border)",
+  divider: "var(--background-modifier-border)",
+  track: "var(--kf-brand-track)"
 };
 
 const METRIC_LABEL_FONT_SIZE = "11px";
@@ -66,7 +68,7 @@ export function renderTaskOverviewView(root: HTMLElement, props: TaskOverviewVie
   setStyles(page, {
     backgroundColor: PALETTE.background,
     color: PALETTE.text,
-    fontFamily: '"Noto Sans SC", "PingFang SC", sans-serif',
+    fontFamily: "var(--font-interface)",
     minHeight: "100%"
   });
 
@@ -106,9 +108,8 @@ function renderTodayCard(parent: HTMLElement, props: TodayCardProps): void {
   const card = parent.createDiv({ cls: "kf-today-card" });
   setStyles(card, {
     backgroundColor: PALETTE.surface,
-    border: `1px solid #D4E2D1`,
+    border: `1px solid ${PALETTE.border}`,
     borderRadius: "8px",
-    marginTop: "14px",
     padding: "14px 14px 8px"
   });
 
@@ -167,7 +168,7 @@ function renderTodayCard(parent: HTMLElement, props: TodayCardProps): void {
   });
 
   if (props.loading) {
-    stateMessage(card, t("generatingReview"));
+    renderAnimatedStatus(card, t("generatingReview"), { centered: true });
   } else if (totalTasks === 0 && !props.taskError && !props.reviewError) {
     stateMessage(card, props.review && props.review.bankSize > 0
       ? t("noDueReview")
@@ -204,7 +205,10 @@ function renderTodayCard(parent: HTMLElement, props: TodayCardProps): void {
 function renderLoadError(parent: HTMLElement, message: string, retry: () => void): void {
   const status = parent.createDiv({ attr: { role: "status" } });
   stateMessage(status, message);
-  status.createEl("button", { text: t("retry") }).addEventListener("click", retry);
+  const actions = status.createDiv({ cls: "kf-actions" });
+  applyActionLayout(actions);
+  setStyles(actions, { justifyContent: "center", paddingBottom: "8px" });
+  setStyles(button(actions, t("retry"), retry), { flex: "0 0 auto", minWidth: "88px" });
 }
 
 function reviewTaskRow(parent: HTMLElement, review: DailyReviewSession, props: TaskOverviewViewProps): HTMLElement {
@@ -220,16 +224,16 @@ function reviewTaskRow(parent: HTMLElement, review: DailyReviewSession, props: T
   const status = item.createDiv();
   setStyles(status, {
     alignItems: "center",
-    backgroundColor: review.completedAt ? PALETTE.accent : PALETTE.background,
+    backgroundColor: review.completedAt ? PALETTE.accent : PALETTE.surface,
     border: `1.3px solid ${PALETTE.accent}`,
     borderRadius: "50%",
-    color: PALETTE.background,
+    color: PALETTE.onAccent,
     display: "flex",
     height: "15px",
     justifyContent: "center",
     width: "15px"
   });
-  if (review.completedAt) createIcon(status, "check", 10, PALETTE.background);
+  if (review.completedAt) createIcon(status, "check", 10, PALETTE.onAccent);
 
   const copy = item.createDiv();
   setStyles(copy.createDiv({ text: t("todayReview") }), {
@@ -263,7 +267,7 @@ function renderProgressRing(parent: HTMLElement, percent: number): void {
   const ring = column.createDiv({ cls: "kf-task-progress-ring" });
   setStyles(ring, {
     alignItems: "center",
-    background: `conic-gradient(${PALETTE.accent} 0 ${percent}%, #E3EBE0 ${percent}% 100%)`,
+    background: `conic-gradient(${PALETTE.accent} 0 ${percent}%, ${PALETTE.track} ${percent}% 100%)`,
     borderRadius: "50%",
     boxSizing: "border-box",
     display: "flex",
@@ -284,8 +288,9 @@ function renderProgressRing(parent: HTMLElement, percent: number): void {
     width: "100%"
   });
   setStyles(center.createDiv({ text: `${percent}%` }), {
-    fontFamily: "Inter, system-ui, sans-serif",
+    color: PALETTE.text,
     fontSize: "18px",
+    fontVariantNumeric: "tabular-nums",
     fontWeight: "800",
     lineHeight: "21px"
   });
@@ -344,10 +349,10 @@ function taskRow(parent: HTMLElement, task: DailyTask, props: TaskOverviewViewPr
   });
   setStyles(status, {
     alignItems: "center",
-    background: task.status === "completed" ? PALETTE.accent : PALETTE.background,
+    background: task.status === "completed" ? PALETTE.accent : PALETTE.surface,
     border: `1.3px solid ${PALETTE.accent}`,
     borderRadius: "50%",
-    color: PALETTE.background,
+    color: PALETTE.onAccent,
     cursor: task.status === "pending" ? "pointer" : "default",
     display: "flex",
     height: "15px",
@@ -355,7 +360,7 @@ function taskRow(parent: HTMLElement, task: DailyTask, props: TaskOverviewViewPr
     padding: "0",
     width: "15px"
   });
-  if (task.status === "completed") createIcon(status, "check", 10, PALETTE.background);
+  if (task.status === "completed") createIcon(status, "check", 10, PALETTE.onAccent);
   status.disabled = task.status !== "pending";
   status.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -392,14 +397,11 @@ function taskRow(parent: HTMLElement, task: DailyTask, props: TaskOverviewViewPr
 }
 
 function taskAction(parent: HTMLElement, label: string, icon: string, enabled: boolean, onClick: () => void): void {
-  const action = setStyles(iconButton(parent, label, icon, onClick), {
-    backgroundColor: "transparent",
-    borderColor: PALETTE.border,
-    color: PALETTE.accent,
+  const action = iconButton(parent, label, icon, onClick);
+  action.addClass("kf-task-action");
+  setStyles(action, {
     cursor: enabled ? "pointer" : "default",
-    height: "24px",
-    opacity: enabled ? "1" : "0.35",
-    width: "24px"
+    opacity: enabled ? "1" : "0.35"
   });
   action.disabled = !enabled;
   const svg = action.querySelector<SVGSVGElement>("svg");
@@ -416,17 +418,26 @@ function renderLearningTrend(
 ): void {
   const section = parent.createDiv({ cls: "kf-learning-trend" });
   setStyles(section, { padding: "14px 4px 0" });
-  sectionHeading(section, "chart-no-axes-column", t("learningTrend"), 15);
+  const headingRow = section.createDiv();
+  setStyles(headingRow, {
+    alignItems: "center",
+    display: "flex",
+    gap: "8px",
+    justifyContent: "space-between",
+    minWidth: "0"
+  });
+  sectionHeading(headingRow, "chart-no-axes-column", t("learningTrend"), 15);
+  renderTrendLegend(headingRow);
 
   const chart = section.createDiv();
   setStyles(chart, {
-    borderBottom: `1px solid #7FA87B`,
+    borderBottom: `1px solid color-mix(in srgb, ${PALETTE.accent} 45%, ${PALETTE.divider})`,
     display: "grid",
-    gap: "18px",
+    gap: "clamp(4px, 2.5vw, 16px)",
     gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
     height: "104px",
     marginTop: "3px",
-    padding: "0 13px"
+    padding: "0 6px"
   });
   const days = [t("weekdayMon"), t("weekdayTue"), t("weekdayWed"), t("weekdayThu"), t("weekdayFri"), t("weekdaySat"), t("weekdaySun")];
   const readValues = days.map((_, index) => weeklyReadTrend[index] ?? 0);
@@ -457,13 +468,13 @@ function renderLearningTrend(
       flexDirection: "column",
       height: "70px",
       justifyContent: "flex-end",
-      width: "16px"
+      width: "clamp(10px, 4vw, 16px)"
     });
     const readHeight = trendSegmentHeight(readValues[index], maxValue);
     const reviewHeight = trendSegmentHeight(reviewValues[index], maxValue);
     if (reviewHeight > 0) {
       setStyles(stack.createDiv(), {
-        backgroundColor: "#D6A24F",
+        backgroundColor: PALETTE.reviewBar,
         borderRadius: readHeight > 0 ? "4px 4px 0 0" : "4px",
         height: `${reviewHeight}px`
       });
@@ -473,6 +484,14 @@ function renderLearningTrend(
         backgroundColor: PALETTE.accent,
         borderRadius: reviewHeight > 0 ? "0 0 2px 2px" : "4px 4px 2px 2px",
         height: `${readHeight}px`
+      });
+    }
+    if (readHeight === 0 && reviewHeight === 0) {
+      setStyles(stack.createDiv(), {
+        backgroundColor: PALETTE.divider,
+        borderRadius: "2px",
+        height: "2px",
+        opacity: "0.45"
       });
     }
   }
@@ -488,6 +507,34 @@ function renderLearningTrend(
   trendMetric(stats, t("weeklyReading"), t("articleCount", { count: weeklyLearned }), true);
   trendMetric(stats, t("weeklyReview"), t("reviewCount", { count: weeklyReviewCount }), true);
   trendMetric(stats, t("averageAccuracy"), weeklyReviewAccuracy === null ? "--" : `${weeklyReviewAccuracy}%`, true);
+}
+
+function renderTrendLegend(parent: HTMLElement): void {
+  const legend = parent.createDiv({ cls: "kf-trend-legend" });
+  setStyles(legend, {
+    alignItems: "center",
+    display: "flex",
+    flex: "0 0 auto",
+    gap: "10px"
+  });
+  const item = (label: string, color: string): void => {
+    const row = legend.createDiv();
+    setStyles(row, { alignItems: "center", display: "inline-flex", gap: "4px" });
+    setStyles(row.createSpan(), {
+      backgroundColor: color,
+      borderRadius: "2px",
+      display: "inline-block",
+      height: "8px",
+      width: "8px"
+    });
+    setStyles(row.createSpan({ text: label }), {
+      color: PALETTE.muted,
+      fontSize: "11px",
+      lineHeight: "14px"
+    });
+  };
+  item(t("legendRead"), PALETTE.accent);
+  item(t("review"), PALETTE.reviewBar);
 }
 
 function trendSegmentHeight(value: number, maxValue: number): number {
@@ -677,7 +724,7 @@ function expandButton(
     color: PALETTE.accent,
     cursor: "pointer",
     display: "flex",
-    fontFamily: '"Noto Sans SC", "PingFang SC", sans-serif',
+    fontFamily: "var(--font-interface)",
     fontSize: "12px",
     fontWeight: "500",
     gap: "5px",

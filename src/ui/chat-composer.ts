@@ -7,6 +7,7 @@ interface ChatComposerProps {
   modelName: string;
   draft: string;
   focusDraft: boolean;
+  focusSelection?: [number, number] | null;
   tokenCount: number;
   tokenEstimated: boolean;
   sending: boolean;
@@ -94,13 +95,14 @@ export function renderChatComposer(root: HTMLElement, props: ChatComposerProps):
   });
   const tools = row(toolbar);
   setStyles(tools, { gap: "2px", marginLeft: "auto" });
-  const tool = (label: string, icon: string, onClick: () => void): HTMLButtonElement =>
-    setStyles(iconButton(tools, label, icon, onClick), {
-      backgroundColor: "transparent",
-      border: "0",
+  const tool = (label: string, icon: string, onClick: () => void): HTMLButtonElement => {
+    const btn = iconButton(tools, label, icon, onClick);
+    btn.addClass("kf-icon-button-ghost");
+    return setStyles(btn, {
       height: "26px",
       width: "26px"
     });
+  };
   const vaultSearch = iconButton(
     tools,
     props.vaultSearchEnabled ? t("vaultSearchOff") : t("vaultSearchOn"),
@@ -118,7 +120,7 @@ export function renderChatComposer(root: HTMLElement, props: ChatComposerProps):
     width: "26px"
   });
   tool(t("saveToNote"), "download", props.onSaveNote);
-  tool(t("chatHistory"), "history", props.onOpenHistory);
+  tool(t("chatHistory"), "history", props.onOpenHistory).addClass("kf-chat-history-button");
   tool(t("collapseChat"), "chevron-down", props.onCollapse).setAttribute("aria-expanded", "true");
 
   const panel = composer.createDiv({ cls: "kf-composer-panel" });
@@ -188,8 +190,20 @@ export function renderChatComposer(root: HTMLElement, props: ChatComposerProps):
     resize: "none",
     width: "100%"
   });
+  const syncHeight = (): void => {
+    if (typeof input.scrollHeight !== "number") return;
+    input.style.height = "auto";
+    const maxHeight = 160;
+    const next = Math.min(Math.max(input.scrollHeight, 48), maxHeight);
+    input.style.height = `${next}px`;
+    input.style.overflowY = input.scrollHeight > maxHeight ? "auto" : "hidden";
+  };
   input.value = props.draft;
-  input.addEventListener("input", () => props.onDraftChange(input.value));
+  if (props.draft) syncHeight();
+  input.addEventListener("input", () => {
+    syncHeight();
+    props.onDraftChange(input.value);
+  });
   input.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     event.preventDefault();
@@ -214,7 +228,8 @@ export function renderChatComposer(root: HTMLElement, props: ChatComposerProps):
     window.requestAnimationFrame(() => {
       if (!input.isConnected) return;
       input.focus({ preventScroll: true });
-      input.setSelectionRange(input.value.length, input.value.length);
+      const [start, end] = props.focusSelection ?? [input.value.length, input.value.length];
+      input.setSelectionRange(Math.min(start, input.value.length), Math.min(end, input.value.length));
     });
   }
   const footer = row(panel, "kf-composer-footer");
@@ -234,13 +249,28 @@ export function renderChatComposer(root: HTMLElement, props: ChatComposerProps):
     gap: "16px",
     marginLeft: "auto"
   });
-  const image = sendTools.createSpan();
+  const image = sendTools.createEl("button", {
+    attr: {
+      "aria-label": t("imageNotSupported"),
+      title: t("imageNotSupported"),
+      type: "button"
+    }
+  });
+  image.disabled = true;
   setIcon(image, "image");
   setStyles(image, {
     alignItems: "center",
+    backgroundColor: "transparent",
+    border: "0",
+    boxShadow: "none",
     color: "var(--text-muted)",
+    cursor: "default",
     display: "inline-flex",
-    height: "28px"
+    height: "28px",
+    justifyContent: "center",
+    opacity: "0.42",
+    padding: "0",
+    width: "28px"
   });
   const send = sendTools.createEl("button");
   send.setAttribute("aria-label", t("send"));

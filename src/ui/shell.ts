@@ -84,8 +84,10 @@ export function renderBrandShell(
   setStyles(brand, {
     alignItems: "center",
     display: "flex",
-    gap: "12px",
-    minWidth: "0"
+    flex: "1 1 auto",
+    gap: "10px",
+    minWidth: "0",
+    overflow: "hidden"
   });
   const logo = brand.createSpan();
   setIcon(logo, "brain-circuit");
@@ -94,9 +96,18 @@ export function renderBrandShell(
     display: "inline-flex",
     flex: "0 0 auto"
   });
-  const copy = brand.createDiv();
-  text(copy, "KnowFlow", "kf-brand-title");
-  text(copy, subtitle, "kf-muted");
+  const copy = brand.createDiv({ cls: "kf-brand-copy" });
+  setStyles(copy, { minWidth: "0", overflow: "hidden" });
+  setStyles(text(copy, "KnowFlow", "kf-brand-title"), {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap"
+  });
+  setStyles(text(copy, subtitle, "kf-muted"), {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap"
+  });
   if (renderActions) {
     const actions = header.createDiv({ cls: "kf-header-actions" });
     setStyles(actions, {

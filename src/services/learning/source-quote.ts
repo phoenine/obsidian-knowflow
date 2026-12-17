@@ -17,8 +17,8 @@ function isQuotable(normalized: string): boolean {
   return normalized.replace(/\s/g, "").length >= 4 && /[\p{L}\p{N}]/u.test(normalized);
 }
 
-export function normalizeQuote(value: string): string {
-  return unwrapQuoteLines(value.replace(/\r\n/g, "\n").split("\n"))
+export function normalizeQuote(value: string, forNavigation = false): string {
+  return unwrapQuoteLines(value.replace(/\r\n/g, "\n").split("\n"), forNavigation)
     .join("\n")
     .replace(/[ \t]*(?:\n[ \t]*)+/g, " ")
     .trim();
@@ -27,7 +27,7 @@ export function normalizeQuote(value: string): string {
 /** Returns the original line of each matching occurrence, preferring verbatim matches. */
 export function findSourceQuoteLines(content: string, excerpt: string, firstLine = 0, endLine?: number): number[] {
   const quote = excerpt.replace(/\r\n/g, "\n").trim();
-  const normalized = normalizeQuote(quote);
+  const normalized = normalizeQuote(quote, true);
   if (!isQuotable(normalized)) return [];
 
   const lines = content.replace(/\r\n/g, "\n").split("\n").slice(firstLine, endLine);
@@ -80,8 +80,11 @@ function unwrapInlineMarkup(line: string, forNavigation: boolean): string {
 function unwrapProseMarkup(text: string, forNavigation: boolean): string {
   const unwrapped = text.replace(/<u>(.+?)<\/u>/gi, "$1")
     .replace(/(^|[^\p{L}\p{N}\\*~=])(\*\*|==|~~|\*)(?=\S)(.*?\S)\2(?=$|[^\p{L}\p{N}*~=])/gu, "$1$3");
-  // In Chinese prose, bold words can touch adjacent characters without spaces.
-  return forNavigation
-    ? unwrapped.replace(/(^|\p{Script=Han}|[^\p{L}\p{N}\\*])\*\*(?=\S)([^*]*?\S)\*\*(?=$|\p{Script=Han}|[^\p{L}\p{N}*])/gu, "$1$2")
-    : unwrapped;
+  // In Chinese prose, inline emphasis (bold, highlight, strikethrough, italic) can touch adjacent Han characters without spaces.
+  if (!forNavigation) return unwrapped;
+  return unwrapped
+    .replace(/(^|\p{Script=Han}|[^\p{L}\p{N}\\*])\*\*(?=\S)([^*]*?\S)\*\*(?=$|\p{Script=Han}|[^\p{L}\p{N}*])/gu, "$1$2")
+    .replace(/(^|\p{Script=Han}|[^\p{L}\p{N}\\=])==(?=\S)([^=]*?\S)==(?=$|\p{Script=Han}|[^\p{L}\p{N}=])/gu, "$1$2")
+    .replace(/(^|\p{Script=Han}|[^\p{L}\p{N}\\~])~~(?=\S)([^~]*?\S)~~(?=$|\p{Script=Han}|[^\p{L}\p{N}~])/gu, "$1$2")
+    .replace(/(^|\p{Script=Han}|[^\p{L}\p{N}\\*])\*(?=\S)([^*]*?\S)\*(?=$|\p{Script=Han}|[^\p{L}\p{N}*])/gu, "$1$2");
 }

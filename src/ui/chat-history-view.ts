@@ -1,7 +1,7 @@
 import { setIcon } from "obsidian";
 import type { ChatThread } from "../types";
 import { t } from "../i18n";
-import { bindButtonAction, setStyles, text } from "./dom";
+import { bindButtonAction, iconButton, setStyles, text } from "./dom";
 
 interface ChatHistoryViewProps {
   threads: ChatThread[];
@@ -28,7 +28,7 @@ export function renderChatHistoryPopover(root: HTMLElement, props: ChatHistoryVi
     border: "1px solid var(--background-modifier-border)",
     borderRadius: "12px",
     bottom: `${bottom}px`,
-    boxShadow: "0 8px 28px rgba(0, 0, 0, 0.22)",
+    boxShadow: "0 8px 28px color-mix(in srgb, var(--background-modifier-box-shadow) 45%, transparent)",
     display: "flex",
     flexDirection: "column",
     height: `min(440px, calc(100% - ${bottom + 10}px))`,
@@ -40,6 +40,43 @@ export function renderChatHistoryPopover(root: HTMLElement, props: ChatHistoryVi
     right: "10px",
     width: "min(372px, calc(100% - 20px))"
   });
+  const doc = root.ownerDocument;
+  const onPointerDown = (event: PointerEvent): void => {
+    const target = event.target;
+    if (!popover.isConnected) {
+      doc?.removeEventListener?.("pointerdown", onPointerDown, true);
+      return;
+    }
+    const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    if (element && (popover.contains(element) || element.closest(".kf-chat-history-button"))) return;
+    close();
+  };
+  const close = (): void => {
+    doc?.removeEventListener?.("pointerdown", onPointerDown, true);
+    props.onClose();
+  };
+  doc?.addEventListener?.("pointerdown", onPointerDown, true);
+
+  const header = popover.createDiv({ cls: "kf-chat-history-header" });
+  setStyles(header, {
+    alignItems: "center",
+    display: "flex",
+    justifyContent: "space-between",
+    marginBottom: "8px",
+    padding: "0 2px"
+  });
+  setStyles(header.createDiv({ text: t("chatHistory") }), {
+    color: "var(--text-normal)",
+    fontSize: "13px",
+    fontWeight: "650"
+  });
+  const closeButton = iconButton(header, t("close"), "x", close);
+  closeButton.addClass("kf-icon-button-ghost");
+  setStyles(closeButton, {
+    height: "24px",
+    width: "24px"
+  });
+
   const search = popover.createEl("input", {
     cls: "kf-chat-history-search",
     attr: { type: "search", placeholder: t("searchPlaceholder"), "aria-label": t("searchHistory") }
@@ -83,15 +120,6 @@ export function renderChatHistoryPopover(root: HTMLElement, props: ChatHistoryVi
         previousGroup = group;
       }
       const card = list.createDiv({ cls: "kf-chat-history-item" });
-      setStyles(card, {
-        alignItems: "center",
-        borderBottom: "1px solid var(--background-modifier-border)",
-        cursor: "pointer",
-        display: "flex",
-        gap: "8px",
-        minHeight: "34px",
-        padding: "7px 6px"
-      });
       const icon = card.createSpan();
       setIcon(icon, "message-circle");
       setStyles(icon, { color: "var(--text-muted)", display: "inline-flex", flex: "0 0 auto" });
@@ -105,13 +133,14 @@ export function renderChatHistoryPopover(root: HTMLElement, props: ChatHistoryVi
         whiteSpace: "nowrap"
       });
       bindButtonAction(card, () => {
+        close();
         void props.onOpen(thread).catch(props.onOpenError);
       });
     }
   };
   search.addEventListener("input", () => renderList(search.value));
   search.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") props.onClose();
+    if (event.key === "Escape") close();
   });
   renderList();
   window.requestAnimationFrame(() => search.focus());

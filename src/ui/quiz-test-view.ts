@@ -48,31 +48,13 @@ export function renderQuizTestView(root: HTMLElement, props: QuizTestViewProps):
     const selected = session.selectedKey === option.key;
     const isCorrect = session.submitted && option.key === question.answerKey;
     const isWrong = session.submitted && selected && option.key !== question.answerKey;
-    const optionButton = options.createEl("button");
-    setStyles(optionButton, {
-      alignItems: "flex-start",
-      backgroundColor: isCorrect
-        ? "color-mix(in srgb, var(--interactive-accent) 18%, var(--background-primary))"
-        : isWrong
-          ? "color-mix(in srgb, var(--text-error) 12%, var(--background-primary))"
-          : selected
-            ? "color-mix(in srgb, var(--interactive-accent) 10%, var(--background-primary))"
-            : "var(--background-primary)",
-      border: `1px solid ${isCorrect ? "var(--interactive-accent)" : "color-mix(in srgb, var(--interactive-accent) 22%, var(--background-modifier-border))"}`,
-      borderRadius: "8px",
-      color: "var(--text-normal)",
-      cursor: session.submitted || submitting ? "default" : "pointer",
-      display: "flex",
-      fontSize: "13px",
-      height: "auto",
-      justifyContent: "flex-start",
-      lineHeight: "1.45",
-      padding: "9px 10px",
-      textAlign: "left",
-      whiteSpace: "normal",
-      width: "100%",
-      wordBreak: "break-word"
-    });
+    const optionClasses = [
+      "kf-quiz-option",
+      selected ? "is-selected" : "",
+      isCorrect ? "is-correct" : "",
+      isWrong ? "is-wrong" : ""
+    ].filter(Boolean).join(" ");
+    const optionButton = options.createEl("button", { cls: optionClasses });
     setStyles(optionButton.createSpan({ text: `${option.key}.` }), {
       flex: "0 0 auto",
       lineHeight: "1.45"

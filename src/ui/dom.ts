@@ -1,15 +1,7 @@
 import { setIcon } from "obsidian";
 
 export function section(parent: HTMLElement, className: string): HTMLElement {
-  return setStyles(parent.createDiv({ cls: `kf-card ${className}` }), {
-    backgroundColor: "var(--background-primary)",
-    border: "1px solid color-mix(in srgb, var(--interactive-accent) 28%, var(--background-modifier-border))",
-    borderRadius: "10px",
-    display: "flex",
-    flexDirection: "column",
-    gap: "10px",
-    padding: "14px"
-  });
+  return parent.createDiv({ cls: `kf-card ${className}` });
 }
 
 export function row(parent: HTMLElement, className = ""): HTMLElement {
@@ -135,19 +127,6 @@ export function text(parent: HTMLElement, content: string, className = ""): HTML
 
 export function iconButton(parent: HTMLElement, label: string, icon: string, onClick: () => void): HTMLButtonElement {
   const button = parent.createEl("button", { cls: "kf-icon-button", attr: { "aria-label": label } });
-  setStyles(button, {
-    alignItems: "center",
-    backgroundColor: "var(--background-primary)",
-    border: "1px solid color-mix(in srgb, var(--interactive-accent) 24%, var(--background-modifier-border))",
-    borderRadius: "8px",
-    color: "var(--text-muted)",
-    cursor: "pointer",
-    display: "inline-flex",
-    height: "28px",
-    justifyContent: "center",
-    padding: "0",
-    width: "28px"
-  });
   setIcon(button, icon);
   button.addEventListener("click", onClick);
   return button;
@@ -155,58 +134,15 @@ export function iconButton(parent: HTMLElement, label: string, icon: string, onC
 
 export function button(parent: HTMLElement, label: string, onClick: () => void, primary = false): HTMLButtonElement {
   const el = parent.createEl("button", { text: label, cls: primary ? "kf-button kf-button-primary" : "kf-button" });
-  setStyles(el, {
-    alignItems: "center",
-    backgroundColor: primary ? "var(--interactive-accent)" : "var(--background-primary)",
-    border: primary ? "1px solid var(--interactive-accent)" : "1px solid color-mix(in srgb, var(--interactive-accent) 28%, var(--background-modifier-border))",
-    borderRadius: "8px",
-    color: primary ? "var(--text-on-accent)" : "var(--text-normal)",
-    cursor: "pointer",
-    display: "inline-flex",
-    flex: "1",
-    fontSize: "13px",
-    fontWeight: "600",
-    justifyContent: "center",
-    lineHeight: "1.3",
-    minHeight: "34px",
-    overflowWrap: "anywhere",
-    padding: "7px 10px",
-    textAlign: "center",
-    whiteSpace: "normal"
-  });
   el.addEventListener("click", onClick);
   return el;
 }
 
 export function metric(parent: HTMLElement, label: string, value: string, onClick?: () => void, accent = false): HTMLElement {
-  const el = setStyles(parent.createDiv({ cls: "kf-metric" }), {
-    backgroundColor: "color-mix(in srgb, var(--interactive-accent) 5%, var(--background-secondary))",
-    border: "1px solid color-mix(in srgb, var(--interactive-accent) 10%, transparent)",
-    borderRadius: "7px",
-    cursor: onClick ? "pointer" : "",
-    minWidth: "0",
-    padding: "8px 9px"
-  });
+  const el = parent.createDiv({ cls: onClick ? "kf-metric kf-metric-interactive" : "kf-metric" });
   if (onClick) bindButtonAction(el, onClick);
-  setStyles(el.createDiv({ text: label, cls: "kf-metric-label" }), {
-    color: "var(--text-muted)",
-    fontSize: "10.5px",
-    fontWeight: "500",
-    lineHeight: "1.25",
-    overflowWrap: "anywhere"
-  });
-  setStyles(el.createDiv({ text: value, cls: "kf-metric-value" }), {
-    borderTop: "1px solid color-mix(in srgb, var(--interactive-accent) 12%, var(--background-modifier-border))",
-    color: accent ? "var(--interactive-accent)" : "var(--text-normal)",
-    fontSize: "13px",
-    fontWeight: "600",
-    lineHeight: "1.25",
-    marginTop: "5px",
-    overflow: "hidden",
-    paddingTop: "5px",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap"
-  });
+  el.createDiv({ text: label, cls: "kf-metric-label" });
+  el.createDiv({ text: value, cls: accent ? "kf-metric-value is-accent" : "kf-metric-value" });
   return el;
 }
 
@@ -235,6 +171,82 @@ export function setStyles<T extends HTMLElement>(el: T, styles: Partial<CSSStyle
 export function formatDate(iso: string): string {
   const date = new Date(iso);
   return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+export function formatCompactTime(iso: string): string {
+  const date = new Date(iso);
+  const now = new Date();
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (
+    date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate()
+  ) {
+    return time;
+  }
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${time}`;
+}
+
+export function renderAnimatedStatus(
+  parent: HTMLElement,
+  label: string,
+  options: { clearParent?: boolean; centered?: boolean } = {}
+): void {
+  const cleanLabel = label.replace(/[.…]+$/, "");
+  let line = parent.querySelector?.<HTMLElement>(":scope > .kf-status-line") ?? null;
+  if (!line) {
+    if (options.clearParent) {
+      if (typeof parent.replaceChildren === "function") parent.replaceChildren();
+      else parent.empty?.();
+    }
+    line = parent.createDiv({ cls: "kf-status-line" });
+    setStyles(line, {
+      alignItems: options.centered ? "center" : "flex-start",
+      color: "var(--text-muted)",
+      display: "flex",
+      flexDirection: "column",
+      gap: "8px",
+      padding: options.centered ? "24px 0" : ""
+    });
+    const words = line.createDiv();
+    setStyles(words, { alignItems: "center", display: "flex", justifyContent: options.centered ? "center" : "flex-start" });
+    words.createSpan({ cls: "kf-status-label" });
+    const dots = words.createSpan();
+    setStyles(dots, { display: "inline-flex", marginLeft: "1px" });
+    for (let index = 0; index < 3; index += 1) {
+      const dot = dots.createSpan({ text: "." });
+      setStyles(dot, { display: "inline-block", fontWeight: "600" });
+      dot.animate?.(
+        [
+          { opacity: 0.15, transform: "translateY(0px)" },
+          { opacity: 1, transform: "translateY(-2px)" },
+          { opacity: 0.15, transform: "translateY(0px)" }
+        ],
+        { duration: 1000, delay: index * 160, iterations: Infinity, easing: "ease-in-out" }
+      );
+    }
+    const track = line.createDiv();
+    setStyles(track, {
+      background: "var(--background-modifier-border)",
+      borderRadius: "999px",
+      height: "2px",
+      overflow: "hidden",
+      width: "88px"
+    });
+    const glow = track.createDiv();
+    setStyles(glow, {
+      background: "var(--interactive-accent)",
+      borderRadius: "999px",
+      height: "100%",
+      width: "42%"
+    });
+    glow.animate?.(
+      [{ transform: "translateX(-130%)" }, { transform: "translateX(280%)" }],
+      { duration: 1400, iterations: Infinity, easing: "ease-in-out" }
+    );
+  }
+  const labelEl = line.querySelector?.(".kf-status-label");
+  if (labelEl) labelEl.textContent = cleanLabel;
 }
 
 function pad(value: number): string {

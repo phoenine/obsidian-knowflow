@@ -1,40 +1,45 @@
 import { setIcon } from "obsidian";
 import type { KnowledgePoint, KnowledgePointGroup, KnowledgePointStatus } from "../types";
 import { t } from "../i18n";
-import { setStyles } from "./dom";
+import { renderAnimatedStatus, setStyles } from "./dom";
 
 interface KnowledgePointsOverviewProps {
   articleTitle: string;
   groups: KnowledgePointGroup[];
   statuses: Record<string, KnowledgePointStatus>;
   selectedPointId: string | null;
+  expandedGroup?: string | null;
   loading: boolean;
   onBack: () => void;
   onRefresh: () => void;
   onSelectPoint: (pointId: string) => void;
+  onToggleGroup?: (groupTitle: string | null) => void;
   onOpenEvidence: (point: KnowledgePoint) => void;
   onGenerateQuiz: (point: KnowledgePoint) => void;
   renderMarkdown: (parent: HTMLElement, markdown: string) => void;
 }
 
 const COLORS = {
-  text: "#18361D",
-  body: "#293B2D",
-  secondary: "#39483C",
-  muted: "#657166",
-  accent: "#2F8731",
-  marker: "#58A64E",
-  border: "#D9E8D5",
-  surface: "#FBFCF8"
+  text: "var(--text-normal)",
+  body: "var(--text-normal)",
+  secondary: "var(--text-muted)",
+  muted: "var(--text-muted)",
+  accent: "var(--kf-brand-accent)",
+  onAccent: "var(--kf-brand-on-accent)",
+  marker: "var(--kf-brand-marker)",
+  border: "var(--kf-brand-border)",
+  surface: "var(--background-primary)",
+  pageSurface: "var(--kf-brand-surface)",
+  selectedTint: "var(--kf-brand-tint)"
 };
 
-const FONT = '"Noto Sans SC", "PingFang SC", system-ui, sans-serif';
+const FONT = "var(--font-interface)";
 
 export function renderKnowledgePointsOverview(root: HTMLElement, props: KnowledgePointsOverviewProps): void {
   const content = knowledgeShell(root, props);
   const points = props.groups.flatMap((group) => group.points);
   let selectedPoint = points.find((point) => point.id === props.selectedPointId) ?? points[0] ?? null;
-  let expandedGroup: string | null = null;
+  let expandedGroup: string | null = props.expandedGroup ?? null;
 
   const renderContent = (): void => {
     content.empty();
@@ -46,7 +51,7 @@ export function renderKnowledgePointsOverview(root: HTMLElement, props: Knowledg
       overflowWrap: "anywhere"
     });
     setStyles(content.createDiv({ text: t("pointCount", { count: points.length }) }), {
-      color: "#629160",
+      color: COLORS.accent,
       fontSize: "13px",
       fontWeight: "500",
       lineHeight: "18px",
@@ -55,7 +60,7 @@ export function renderKnowledgePointsOverview(root: HTMLElement, props: Knowledg
     divider(content, "24px -7px 17px");
 
     if (props.loading) {
-      state(content, t("extractingPoints"));
+      renderAnimatedStatus(content, t("extractingPoints"), { centered: true });
       return;
     }
     if (points.length === 0) {
@@ -66,7 +71,7 @@ export function renderKnowledgePointsOverview(root: HTMLElement, props: Knowledg
         background: COLORS.accent,
         border: "0",
         borderRadius: "8px",
-        color: "#fff",
+        color: COLORS.onAccent,
         cursor: "pointer",
         fontFamily: FONT,
         fontSize: "14px",
@@ -97,6 +102,7 @@ export function renderKnowledgePointsOverview(root: HTMLElement, props: Knowledg
           } else if (expandedGroup === group.title) {
             expandedGroup = null;
           }
+          props.onToggleGroup?.(expandedGroup);
         },
         (point) => {
           if (selectedPoint?.id === point.id) return;
@@ -117,7 +123,7 @@ export function renderKnowledgePointsOverview(root: HTMLElement, props: Knowledg
 
 function knowledgeShell(root: HTMLElement, props: KnowledgePointsOverviewProps): HTMLElement {
   setStyles(root, {
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.pageSurface,
     color: COLORS.text,
     display: "flex",
     flexDirection: "column",
@@ -128,13 +134,14 @@ function knowledgeShell(root: HTMLElement, props: KnowledgePointsOverviewProps):
   const header = root.createDiv({ cls: "kf-knowledge-header" });
   setStyles(header, {
     alignItems: "center",
+    backgroundColor: COLORS.surface,
     borderBottom: `1px solid ${COLORS.border}`,
     display: "flex",
     flex: "0 0 63px",
     padding: "0 24px"
   });
   const back = bareIconButton(header, t("back"), "arrow-left", props.onBack, 18);
-  setStyles(back, { color: "#24482A", marginRight: "14px" });
+  setStyles(back, { color: COLORS.text, marginRight: "14px" });
   setStyles(header.createDiv({ text: t("knowledgePoints") }), {
     color: COLORS.text,
     fontSize: "15px",
@@ -194,7 +201,7 @@ function renderGroup(
   });
   const rows = groupEl.createDiv();
   setStyles(rows, {
-    borderLeft: "1px solid #4E9F49",
+    borderLeft: `1px solid ${COLORS.marker}`,
     display: expanded ? "block" : "none",
     marginLeft: "9px",
     padding: "8px 0 0 23px"
@@ -218,15 +225,8 @@ function renderGroup(
     toggleExpanded,
     11
   );
-  setStyles(toggle, {
-    backgroundColor: COLORS.surface,
-    border: "1px solid #C6DEC2",
-    borderRadius: "4px",
-    color: "#24482A",
-    height: "20px",
-    width: "20px"
-  });
-  const title = heading.createDiv({ text: `${order}. ${group.title}` });
+  toggle.className = "kf-icon-button kf-knowledge-group-toggle";
+  const title = heading.createDiv({ text: `${order}. ${group.title}`, cls: "kf-knowledge-group-title" });
   setStyles(title, {
     color: COLORS.text,
     cursor: "pointer",
@@ -240,34 +240,13 @@ function renderGroup(
 
   for (const point of group.points) {
     const selected = point.id === selectedId;
-    const item = rows.createEl("button", { attr: { title: t("selectPoint", { title: point.title }) } });
-    setStyles(item, {
-      alignItems: "start",
-      background: selected ? "linear-gradient(90deg, #EAF4E6 0%, #F3F9F0 100%)" : "transparent",
-      border: selected ? "1px solid #84B97A" : "1px solid transparent",
-      borderRadius: "7px",
-      color: selected ? "#345536" : COLORS.secondary,
-      cursor: "pointer",
-      display: "grid",
-      fontFamily: FONT,
-      fontSize: "13px",
-      fontWeight: selected ? "500" : "400",
-      gap: "10px",
-      gridTemplateColumns: "12px minmax(0, 1fr)",
-      height: "auto",
-      lineHeight: "20px",
-      margin: "0 0 5px 0",
-      minHeight: "37px",
-      overflow: "visible",
-      padding: "7px 10px",
-      position: "relative",
-      textAlign: "left",
-      whiteSpace: "normal",
-      width: "100%"
+    const item = rows.createEl("button", {
+      cls: selected ? "kf-knowledge-point-item is-selected" : "kf-knowledge-point-item",
+      attr: { title: t("selectPoint", { title: point.title }) }
     });
     const branch = item.createSpan();
     setStyles(branch, {
-      backgroundColor: "#4E9F49",
+      backgroundColor: COLORS.marker,
       height: "1px",
       left: "-24px",
       position: "absolute",
@@ -298,7 +277,7 @@ function renderPointDetails(
 
   const card = detailCard(details);
   setStyles(card.createDiv({ text: point.title }), {
-    color: "#204523",
+    color: COLORS.text,
     fontSize: "14px",
     fontWeight: "700",
     lineHeight: "22px",
@@ -316,27 +295,32 @@ function renderPointDetails(
     marginTop: "8px"
   });
   const type = meta.createSpan({ text: point.type });
-  styleMetaTag(type, COLORS.accent, "#B8D9B4");
+  styleMetaTag(type, COLORS.accent, `color-mix(in srgb, ${COLORS.accent} 42%, var(--background-modifier-border))`);
   const status = meta.createSpan({ text: statusLabel(props.statuses[point.id]) });
-  styleMetaTag(status, COLORS.muted, "#D3DDD1");
+  styleMetaTag(status, COLORS.muted, "var(--background-modifier-border)");
 
   divider(card, "12px 0");
   paragraph(card, point.explanation);
 
   divider(card, "16px 0");
-  sectionTitle(card, t("evidence"));
+  const evidenceGroup = card.createDiv({ cls: "kf-evidence-group" });
+  const evidenceHeader = evidenceGroup.createDiv({ cls: "kf-evidence-header" });
+  sectionTitle(evidenceHeader, t("evidence"));
+  const jumpHint = evidenceHeader.createEl("button", {
+    cls: "kf-evidence-jump-hint",
+    attr: { type: "button", title: t("openEvidence") }
+  });
+  const jumpIcon = jumpHint.createSpan();
+  setIcon(jumpIcon, "arrow-up-right");
+  setStyles(jumpIcon, { display: "inline-flex", height: "12px", width: "12px" });
+  const jumpSvg = jumpIcon.querySelector("svg");
+  if (jumpSvg) Object.assign(jumpSvg.style, { height: "12px", width: "12px" });
+  jumpHint.createSpan({ text: t("jumpToSource") });
+  jumpHint.addEventListener("click", () => props.onOpenEvidence(point));
 
-  const excerpt = card.createDiv({ attr: { role: "link", tabindex: "0", title: t("openEvidence") } });
-  setStyles(excerpt, {
-    borderLeft: "3px solid #E0EEDF",
-    cursor: "pointer",
-    marginTop: "10px",
-    overflowWrap: "anywhere",
-    paddingLeft: "12px",
-    textDecoration: "underline dashed",
-    textDecorationColor: "#B8D9B4",
-    textUnderlineOffset: "3px",
-    userSelect: "text"
+  const excerpt = evidenceGroup.createDiv({
+    cls: "kf-evidence-link",
+    attr: { role: "link", tabindex: "0", title: t("openEvidence") }
   });
   excerpt.addEventListener("click", (event) => {
     if (event.defaultPrevented) return;
@@ -370,8 +354,7 @@ function renderPointDetails(
     relation(relations, "git-branch", t("extendsPoint"), point.relations.extends, points, true);
   }
 
-  const generate = card.createEl("button");
-  styleQuizButton(generate);
+  const generate = card.createEl("button", { cls: "kf-button kf-quiz-point-button" });
   const icon = generate.createSpan();
   setIcon(icon, "file-text");
   setStyles(icon, { display: "inline-flex", height: "19px", width: "19px" });
@@ -380,12 +363,7 @@ function renderPointDetails(
 }
 
 function detailCard(parent: HTMLElement): HTMLElement {
-  return setStyles(parent.createDiv(), {
-    backgroundColor: "var(--background-primary)",
-    border: "1px solid color-mix(in srgb, var(--interactive-accent) 28%, var(--background-modifier-border))",
-    borderRadius: "10px",
-    padding: "14px"
-  });
+  return parent.createDiv({ cls: "kf-card kf-knowledge-detail-card" });
 }
 
 function styleMetaTag(tag: HTMLElement, color: string, borderColor: string): void {
@@ -414,9 +392,9 @@ function relation(parent: HTMLElement, iconName: string, label: string, ids: str
   setStyles(icon, { color: COLORS.accent, display: "inline-flex", height: "16px", marginTop: "1px", width: "16px" });
   const text = item.createDiv();
   const titles = ids.map((id) => points.find((point) => point.id === id)?.title ?? id);
-  setStyles(text.createSpan({ text: label }), { color: "#253F29", fontSize: "12px", fontWeight: "700" });
+  setStyles(text.createSpan({ text: label }), { color: COLORS.text, fontSize: "12px", fontWeight: "700" });
   setStyles(text.createSpan({ text: titles.length > 0 ? titles.join("、") : t("none") }), {
-    color: "#667168",
+    color: COLORS.muted,
     fontSize: "11px",
     lineHeight: "16px",
     overflowWrap: "anywhere",
@@ -449,42 +427,15 @@ function pointMarker(selected: boolean, status: KnowledgePointStatus | undefined
 }
 
 function bareIconButton(parent: HTMLElement, label: string, icon: string, onClick: () => void, size: number): HTMLButtonElement {
-  const button = parent.createEl("button", { attr: { "aria-label": label } });
-  setStyles(button, {
-    alignItems: "center",
-    background: "transparent",
-    border: "0",
-    cursor: "pointer",
-    display: "inline-flex",
-    justifyContent: "center",
-    padding: "0"
+  const button = parent.createEl("button", {
+    cls: "kf-icon-button kf-bare-icon-button",
+    attr: { "aria-label": label }
   });
   setIcon(button, icon);
   const svg = button.querySelector("svg");
   if (svg) Object.assign(svg.style, { height: `${size}px`, width: `${size}px` });
   button.addEventListener("click", onClick);
   return button;
-}
-
-function styleQuizButton(button: HTMLButtonElement): void {
-  setStyles(button, {
-    alignItems: "center",
-    background: COLORS.surface,
-    border: "1px solid #55A850",
-    borderRadius: "4px",
-    color: "#4D984B",
-    cursor: "pointer",
-    display: "flex",
-    fontFamily: FONT,
-    fontSize: "13px",
-    fontWeight: "400",
-    gap: "9px",
-    height: "40px",
-    justifyContent: "center",
-    marginTop: "20px",
-    padding: "0 14px",
-    width: "100%"
-  });
 }
 
 function sectionTitle(parent: HTMLElement, value: string): void {
@@ -514,8 +465,8 @@ function statusLabel(status: KnowledgePointStatus | undefined): string {
 
 function statusColor(status: KnowledgePointStatus | undefined): string {
   if (status === "mastered") return COLORS.marker;
-  if (status === "review") return "#C9823B";
-  return "#9BA89A";
+  if (status === "review") return "var(--kf-brand-review)";
+  return "var(--text-faint)";
 }
 
 function divider(parent: HTMLElement, margin: string): void {
