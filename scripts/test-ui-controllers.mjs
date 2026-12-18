@@ -12,12 +12,15 @@ await esbuild.build({
     "chat-controller": "src/ui/controllers/chat-controller.ts",
     "summary-controller": "src/ui/controllers/summary-controller.ts",
     "dom": "src/ui/dom.ts",
+    "i18n": "src/i18n.ts",
     "sidebar-view": "src/ui/sidebar-view.ts",
+    "task-overview-view": "src/ui/task-overview-view.ts",
     "chat-note-service": "src/services/chat/chat-note-service.ts"
   },
   format: "esm",
   outdir: tempDir,
   platform: "node",
+  splitting: true,
   plugins: [{
     name: "stub-obsidian",
     setup(build) {
@@ -33,6 +36,7 @@ await esbuild.build({
           "export const normalizePath = (path) => path;",
           "export const parseYaml = () => ({});",
           "export const setIcon = () => {};",
+          "export const setTooltip = (el, tooltip, options) => { el.setAttribute?.('aria-label', tooltip); globalThis.knowflowTooltips?.push({ el, tooltip, options }); };",
           "export const requestUrl = () => { throw new Error('Unexpected network request'); };"
         ].join("\n"),
         loader: "js"
@@ -44,7 +48,9 @@ await esbuild.build({
 const { ChatController } = await import(pathToFileURL(join(tempDir, "chat-controller.js")).href);
 const { SummaryController } = await import(pathToFileURL(join(tempDir, "summary-controller.js")).href);
 const { bindButtonAction, disableButtonFeedback, enableButtonFeedback } = await import(pathToFileURL(join(tempDir, "dom.js")).href);
+const { setAppLanguage } = await import(pathToFileURL(join(tempDir, "i18n.js")).href);
 const { KnowFlowSidebarView } = await import(pathToFileURL(join(tempDir, "sidebar-view.js")).href);
+const { renderTaskOverviewView } = await import(pathToFileURL(join(tempDir, "task-overview-view.js")).href);
 const { ChatNoteService } = await import(pathToFileURL(join(tempDir, "chat-note-service.js")).href);
 
 {
@@ -1194,6 +1200,112 @@ function chatElement(tag = "div", props = {}, elements = []) {
   assert.equal(attempts, 1);
   assert.equal(body, successBody);
 
+}
+
+{
+  // Learning trend bar columns register a single Obsidian tooltip without a duplicate native title attribute.
+  const createNode = (tag = "div", options = {}) => {
+    const attrs = new Map(Object.entries(options?.attr ?? {}));
+    const children = [];
+    const node = {
+      tag,
+      cls: options?.cls ?? "",
+      text: options?.text ?? "",
+      style: {},
+      children,
+      attrs,
+      setAttribute(name, value) { attrs.set(name, String(value)); },
+      getAttribute(name) { return attrs.get(name) ?? null; },
+      addClass(cls) { this.cls = this.cls ? `${this.cls} ${cls}` : cls; },
+      addEventListener() {},
+      querySelector() { return null; },
+      createDiv(childOptions = {}) {
+        const child = createNode("div", childOptions);
+        children.push(child);
+        return child;
+      },
+      createSpan(childOptions = {}) {
+        const child = createNode("span", childOptions);
+        children.push(child);
+        return child;
+      },
+      createEl(childTag, childOptions = {}) {
+        const child = createNode(childTag, childOptions);
+        children.push(child);
+        return child;
+      }
+    };
+    return node;
+  };
+  const collectNodes = (node, list = []) => {
+    list.push(node);
+    for (const child of node.children) collectNodes(child, list);
+    return list;
+  };
+  const noop = () => {};
+  const renderWithLocale = (locale) => {
+    setAppLanguage(locale);
+    globalThis.knowflowTooltips = [];
+    const root = createNode("div");
+    renderTaskOverviewView(root, {
+      stats: { scopePath: "Articles", total: 10, learned: 4, unread: 6 },
+      categoryStats: [],
+      tasks: [],
+      review: null,
+      loading: false,
+      weeklyLearned: 10,
+      weeklyReviewCount: 1,
+      weeklyReviewAccuracy: 70,
+      weeklyReadTrend: [4, 2, 1, 3, 0, 0, 0],
+      weeklyReviewTrend: [10, 0, 0, 0, 0, 0, 0],
+      onOpenTask: noop,
+      onCompleteTask: noop,
+      onRefreshTask: noop,
+      onSkipTask: noop,
+      onRetryTasks: noop,
+      onRefreshReview: noop,
+      onStartReview: noop
+    });
+    const tooltips = globalThis.knowflowTooltips.slice();
+    delete globalThis.knowflowTooltips;
+    return { root, tooltips };
+  };
+
+  try {
+    const zhRender = renderWithLocale("zh");
+    const columns = collectNodes(zhRender.root).filter((node) => node.cls.split(/\s+/).includes("kf-trend-column"));
+    assert.equal(columns.length, 7, "all seven weekday columns should render");
+    assert.equal(zhRender.tooltips.length, 7, "every weekday column should register an Obsidian tooltip");
+    assert.deepEqual(
+      zhRender.tooltips.map((entry) => entry.tooltip),
+      [
+        "阅读：4 篇\n复习：10 题",
+        "阅读：2 篇\n复习：0 题",
+        "阅读：1 篇\n复习：0 题",
+        "阅读：3 篇\n复习：0 题",
+        "阅读：0 篇\n复习：0 题",
+        "阅读：0 篇\n复习：0 题",
+        "阅读：0 篇\n复习：0 题"
+      ]
+    );
+    for (let index = 0; index < columns.length; index += 1) {
+      const column = columns[index];
+      const entry = zhRender.tooltips[index];
+      assert.equal(entry.el, column);
+      assert.deepEqual(entry.options, { placement: "top", delay: 120, classes: ["kf-trend-tooltip"] });
+      assert.equal(column.getAttribute("aria-label"), entry.tooltip);
+      for (const descendant of collectNodes(column)) {
+        assert.equal(descendant.getAttribute("title"), null, "trend columns must not set title alongside Obsidian tooltips");
+      }
+    }
+
+    const enRender = renderWithLocale("en");
+    assert.equal(enRender.tooltips[0].tooltip, "Read: 4\nReview: 10");
+    assert.equal(enRender.tooltips[4].tooltip, "Read: 0\nReview: 0");
+  } finally {
+    setAppLanguage("zh");
+    delete globalThis.knowflowTooltips;
+  }
 }
 
 await rm(tempDir, { recursive: true, force: true });

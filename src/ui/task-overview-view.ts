@@ -1,4 +1,4 @@
-import { setIcon } from "obsidian";
+import { setIcon, setTooltip } from "obsidian";
 import type { ArticleStats, DailyReviewSession, DailyTask } from "../types";
 import { t } from "../i18n";
 import { applyActionLayout, button, iconButton, renderAnimatedStatus, setStyles } from "./dom";
@@ -446,9 +446,13 @@ function renderLearningTrend(
   const maxValue = Math.max(1, ...totals);
   const today = (new Date().getDay() + 6) % 7;
   for (let index = 0; index < days.length; index += 1) {
-    const column = chart.createDiv();
+    const column = chart.createDiv({ cls: "kf-trend-column" });
     const tooltip = t("trendTooltip", { read: readValues[index], review: reviewValues[index] });
-    column.setAttribute("title", tooltip);
+    setTooltip(column, tooltip, {
+      placement: "top",
+      delay: 120,
+      classes: ["kf-trend-tooltip"]
+    });
     setStyles(column, {
       alignItems: "center",
       display: "flex",

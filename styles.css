@@ -347,6 +347,21 @@
   background-color: var(--kf-brand-tint);
 }
 
+.knowflow-view .kf-trend-column {
+  border-radius: 6px 6px 0 0;
+  transition: background-color 120ms ease;
+}
+
+.knowflow-view .kf-trend-column:hover {
+  background-color: color-mix(in srgb, var(--kf-brand-accent) 8%, transparent);
+}
+
+.tooltip.kf-trend-tooltip {
+  line-height: 1.45;
+  text-align: left;
+  white-space: pre-line;
+}
+
 /* Knowledge points tree & evidence */
 .knowflow-view .kf-knowledge-group-title {
   transition: color 120ms ease;
